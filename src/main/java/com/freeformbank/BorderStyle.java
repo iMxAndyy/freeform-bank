@@ -99,15 +99,26 @@ public enum BorderStyle
 		return shade(c, light);
 	}
 
-	/** A wooden moulding: wavy grain along its length, darker edges, the odd knot */
+	/**
+	 * A wooden moulding: grain lines running along its length that wander gently, the odd darker streak and knot, and
+	 * a lit top edge and shaded bottom edge
+	 */
 	private static int wood(Color c, int along, int across, int x, int y)
 	{
-		double grain = Math.sin(along * 0.35 + across * 1.9 + Math.sin(along * 0.07) * 2);
-		double light = 0.85 + 0.18 * grain;
-		int knot = Math.floorMod(along, 37);
-		if (knot >= 17 && knot <= 19 && across >= 1 && across <= 2)
+		// Grain runs along the wood: each line drifts slowly across it, rather than slanting
+		double drift = 0.7 * Math.sin(along * 0.09) + 0.5 * Math.sin(along * 0.031 + 1.3);
+		double grain = Math.sin((across + drift) * 2.4);
+		double light = 0.86 + 0.12 * grain;
+		// Darker streaks of varying length along a line of grain
+		if (noise(Math.floorDiv(along + across * 5, 13), across) < 0.22)
 		{
-			light *= 0.65;
+			light *= 0.88;
+		}
+		int knot = Math.floorMod(along, 41);
+		if (knot >= 18 && knot <= 22 && across >= 1 && across <= 2)
+		{
+			// A small knot: an oval stretched along the grain, darkest in the middle
+			light *= knot == 20 ? 0.62 : knot == 19 || knot == 21 ? 0.75 : 0.88;
 		}
 		if (across == 0)
 		{

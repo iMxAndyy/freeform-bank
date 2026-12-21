@@ -10,12 +10,9 @@ import java.util.TreeSet;
 import lombok.Data;
 
 /**
- * A labelled box drawn around a group of bank squares. A box is made of one or more rectangular parts, so drawing a
- * new rectangle that overlaps a box grows that box (into an L shape, for example) instead of making a second,
- * overlapping box.
- * <p>
- * Rows are counted from the top of the tab's sorted area, so boxes move down together with the items when unsorted
- * rows are added above them.
+ * A box drawn around a group of bank squares, optionally named. A box is made of one or more rectangular parts, so
+ * drawing a new rectangle that overlaps a box grows that box (into an L shape, for example) instead of making a
+ * second, overlapping box. Rows and columns are the tab's layout squares.
  */
 @Data
 class GroupBox
@@ -24,8 +21,14 @@ class GroupBox
 	private static final int ROW = LayoutSync.ROW;
 
 	private List<Part> parts = new ArrayList<>();
-	/** Not shown at the moment: box names were taken out until there's room to show them well. Kept so they aren't lost */
+	/** The box's name, shown inside it ("" for none) */
 	private String label = "";
+	/**
+	 * Where the name sits, from the box's top-left corner in pixels; null until it's been moved (then it goes in the
+	 * box's top-left square)
+	 */
+	private Integer labelX;
+	private Integer labelY;
 	private int color;
 	/** File name of an image to show behind the box (from the plugin's folder), or null for none */
 	private String image;

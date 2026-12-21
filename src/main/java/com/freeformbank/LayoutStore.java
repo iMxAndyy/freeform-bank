@@ -6,35 +6,25 @@ import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
-import net.runelite.api.Client;
 import net.runelite.client.config.ConfigManager;
-import net.runelite.client.util.Text;
 
 /**
  * Saves each tab's freeform layout in the logged in account's RuneLite profile, so every account has its own.
  * <p>
- * A layout is a list of item ids, 8 per row, with -1 for an empty square. Early versions of the plugin kept layouts
- * in Bank Tags' settings; those are copied over the first time a tab is loaded.
+ * A layout is a list of item ids, 8 per row, with -1 for an empty square.
  */
 @Slf4j
 @Singleton
 class LayoutStore
 {
 	private static final String LAYOUT_PREFIX = "layout_";
-	private static final String UNSORTED_PREFIX = "unsorted_";
 
-	// Where early versions kept layouts
-	private static final String LEGACY_GROUP = "banktags";
-	private static final String LEGACY_KEY = "layout_freeform tab %d acct %s";
-
-	private final Client client;
 	private final ConfigManager configManager;
 	private final Map<Integer, int[]> cache = new HashMap<>();
 
 	@Inject
-	LayoutStore(Client client, ConfigManager configManager)
+	LayoutStore(ConfigManager configManager)
 	{
-		this.client = client;
 		this.configManager = configManager;
 	}
 
@@ -51,7 +41,7 @@ class LayoutStore
 		}
 
 		String csv = configManager.getRSProfileConfiguration(FreeformBankConfig.GROUP, LAYOUT_PREFIX + tab);
-		int[] layout = csv == null ? migrateLegacy(tab) : parse(csv);
+		int[] layout = csv == null ? null : parse(csv);
 		cache.put(tab, layout);
 		return layout == null ? null : layout.clone();
 	}
@@ -79,62 +69,11 @@ class LayoutStore
 	}
 
 	/**
-	 * How many "unsorted" rows a tab had in early versions, which put new items in rows at the top. Only used to
-	 * move old group boxes to match; see {@link FreeformBankPlugin}.
-	 */
-	int getUnsortedRows(int tab)
-	{
-		Integer rows = configManager.getRSProfileConfiguration(FreeformBankConfig.GROUP, UNSORTED_PREFIX + tab, Integer.class);
-		return rows == null ? 0 : rows;
-	}
-
-	void setUnsortedRows(int tab, int rows)
-	{
-		if (rows == 0)
-		{
-			configManager.unsetRSProfileConfiguration(FreeformBankConfig.GROUP, UNSORTED_PREFIX + tab);
-		}
-		else
-		{
-			configManager.setRSProfileConfiguration(FreeformBankConfig.GROUP, UNSORTED_PREFIX + tab, rows);
-		}
-	}
-
-	/**
 	 * Forget cached layouts, e.g. when the account changes.
 	 */
 	void clearCache()
 	{
 		cache.clear();
-	}
-
-	/**
-	 * Copy a layout saved by an early version (in Bank Tags' settings) into our own settings, and remove the old copy.
-	 */
-	@Nullable
-	private int[] migrateLegacy(int tab)
-	{
-		long hash = client.getAccountHash();
-		if (hash == -1)
-		{
-			return null;
-		}
-
-		String key = Text.standardize(String.format(LEGACY_KEY, tab, Long.toHexString(hash)));
-		String csv = configManager.getConfiguration(LEGACY_GROUP, key);
-		if (csv == null)
-		{
-			return null;
-		}
-
-		int[] layout = parse(csv);
-		if (layout != null)
-		{
-			log.debug("Moved tab {}'s layout out of Bank Tags' settings", tab);
-			setLayout(tab, layout);
-		}
-		configManager.unsetConfiguration(LEGACY_GROUP, key);
-		return layout;
 	}
 
 	@Nullable

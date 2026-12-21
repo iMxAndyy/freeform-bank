@@ -2,6 +2,8 @@ package com.freeformbank;
 
 import java.awt.Color;
 import java.awt.Point;
+import java.awt.Rectangle;
+import java.awt.geom.Area;
 import java.awt.event.MouseEvent;
 import java.util.Arrays;
 import java.util.Collections;
@@ -10,6 +12,7 @@ import javax.inject.Inject;
 import javax.inject.Singleton;
 import javax.swing.SwingUtilities;
 import lombok.Getter;
+import lombok.Value;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
 import net.runelite.api.KeyCode;
@@ -27,8 +30,8 @@ import net.runelite.client.util.Filepath;
 
 /**
  * Editing group boxes while Ctrl is held. With Ctrl held over a freeform tab, dragging draws a box (or grows or cuts
- * one) instead of moving items, clicks don't reach the bank, and right-clicking a box offers its options (colour,
- * border style, background image, delete).
+ * one) instead of moving items, dragging a box's name moves the name, clicks don't reach the bank, and right-clicking a
+ * box offers its options (name, colour, border style, background image, delete).
  * Everything here is client-side only.
  */
 @Singleton
@@ -42,9 +45,37 @@ class GroupBoxEditor extends MouseAdapter
 	private final FreeformBankConfig config;
 	private final BoxImages boxImages;
 	private final BankSearch bankSearch;
+	private static final int MAX_NAME = 30;
 
 	/** Latest grid snapshots from the overlay, one per tab shown (empty when no freeform tab is showing) */
 	private volatile List<BankGrid> grids = Collections.emptyList();
+
+	/** Where each box name is on screen, from the overlay that draws them */
+	private volatile List<LabelSpot> labels = Collections.emptyList();
+	/** The name being dragged, and where it is now */
+	@Getter
+	private volatile LabelDrag labelDrag;
+	@Getter
+	private volatile Rectangle labelDragAt;
+
+	@Value
+	static class LabelSpot
+	{
+		int tab;
+		GroupBox box;
+		Rectangle rect;
+		Area outline;
+	}
+
+	@Value
+	static class LabelDrag
+	{
+		int tab;
+		GroupBox box;
+		/** Where in the name it was picked up */
+		Point grab;
+		Area outline;
+	}
 
 	/** The tab of the box being dragged out */
 	@Getter
@@ -77,6 +108,13 @@ class GroupBoxEditor extends MouseAdapter
 	{
 		dragStart = null;
 		dragEnd = null;
+		labelDrag = null;
+		labelDragAt = null;
+	}
+
+	void setLabels(List<LabelSpot> labels)
+	{
+		this.labels = labels;
 	}
 
 	/**
@@ -114,6 +152,22 @@ class GroupBoxEditor extends MouseAdapter
 		{
 			return e;
 		}
+		// Picking up a box's name, to move it
+		Point p = e.getPoint();
+		List<LabelSpot> spots = labels;
+		for (int i = spots.size() - 1; i >= 0; --i)
+		{
+			LabelSpot spot = spots.get(i);
+			if (spot.getRect().contains(p))
+			{
+				Rectangle r = spot.getRect();
+				labelDragAt = r;
+				labelDrag = new LabelDrag(spot.getTab(), spot.getBox(), new Point(p.x - r.x, p.y - r.y), spot.getOutline());
+				e.consume();
+				return e;
+			}
+		}
+
 		BankGrid g = BankGrid.at(grids, e.getPoint());
 		if (g == null)
 		{
@@ -131,6 +185,21 @@ class GroupBoxEditor extends MouseAdapter
 	@Override
 	public MouseEvent mouseDragged(MouseEvent e)
 	{
+		LabelDrag drag = labelDrag;
+		Rectangle at = labelDragAt;
+		if (drag != null && at != null)
+		{
+			// Follow the mouse, staying inside the box
+			Point want = new Point(e.getX() - drag.getGrab().x, e.getY() - drag.getGrab().y);
+			Rectangle r = BoxLabel.fit(drag.getOutline(), want, at.width, at.height);
+			if (r != null)
+			{
+				labelDragAt = r;
+			}
+			e.consume();
+			return e;
+		}
+
 		BankGrid g = gridFor(dragTab);
 		if (dragStart == null || g == null)
 		{
@@ -145,6 +214,29 @@ class GroupBoxEditor extends MouseAdapter
 	@Override
 	public MouseEvent mouseReleased(MouseEvent e)
 	{
+		LabelDrag drag = labelDrag;
+		Rectangle at = labelDragAt;
+		if (drag != null)
+		{
+			labelDrag = null;
+			labelDragAt = null;
+			e.consume();
+			if (at != null)
+			{
+				// Saved from the box's corner, so it stays put as the bank scrolls
+				Rectangle b = drag.getOutline().getBounds();
+				int x = at.x - b.x;
+				int y = at.y - b.y;
+				clientThread.invoke(() ->
+				{
+					drag.getBox().setLabelX(x);
+					drag.getBox().setLabelY(y);
+					store.save(drag.getTab());
+				});
+			}
+			return e;
+		}
+
 		BankGrid g = gridFor(dragTab);
 		int[] start = dragStart;
 		if (start == null)
@@ -247,7 +339,7 @@ class GroupBoxEditor extends MouseAdapter
 				.toArray(MenuEntry[]::new);
 			client.getMenu().setMenuEntries(cancelOnly);
 
-			String target = ColorUtil.wrapWithColorTag("Box", new Color(box.getColor()));
+			String target = ColorUtil.wrapWithColorTag(box.getLabel().isEmpty() ? "Box" : box.getLabel(), new Color(box.getColor()));
 			client.getMenu().createMenuEntry(-1)
 				.setOption("Delete box")
 				.setTarget(target)
@@ -257,6 +349,25 @@ class GroupBoxEditor extends MouseAdapter
 					boxes.remove(box);
 					save(tab);
 				});
+			if (!box.getLabel().isEmpty())
+			{
+				client.getMenu().createMenuEntry(-1)
+					.setOption("Remove name")
+					.setTarget(target)
+					.setType(MenuAction.RUNELITE)
+					.onClick(e ->
+					{
+						box.setLabel("");
+						box.setLabelX(null);
+						box.setLabelY(null);
+						store.save(tab);
+					});
+			}
+			client.getMenu().createMenuEntry(-1)
+				.setOption(box.getLabel().isEmpty() ? "Name box" : "Rename box")
+				.setTarget(target)
+				.setType(MenuAction.RUNELITE)
+				.onClick(e -> askForName(tab, box));
 			client.getMenu().createMenuEntry(-1)
 				.setOption("Change colour")
 				.setTarget(target)
@@ -286,6 +397,19 @@ class GroupBoxEditor extends MouseAdapter
 				.onClick(e -> askForImage(tab, box));
 			return;
 		}
+	}
+
+	private void askForName(int tab, GroupBox box)
+	{
+		chatboxPanelManager.openTextInput("Name for this box (hold Ctrl and drag the name to move it):")
+			.value(box.getLabel())
+			.charValidator(c -> c >= 32 && c < 127)
+			.onDone((String name) -> clientThread.invoke(() ->
+			{
+				box.setLabel(name.trim().length() > MAX_NAME ? name.trim().substring(0, MAX_NAME) : name.trim());
+				store.save(tab);
+			}))
+			.build();
 	}
 
 	/**

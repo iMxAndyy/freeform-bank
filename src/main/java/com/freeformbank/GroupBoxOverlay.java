@@ -84,7 +84,7 @@ class GroupBoxOverlay extends Overlay
 		else if (editor.isCtrlHeld())
 		{
 			// Hint along the bottom of the item area
-			String hint = "Ctrl: drag to draw a box, drag inside a box to cut, right-click a box to change it";
+			String hint = "Ctrl: drag to draw a box, inside one to cut, a name to move it; right-click a box to change it";
 			FontMetrics fm = g.getFontMetrics();
 			int w = fm.stringWidth(hint) + 6;
 			int x = area.x + (area.width - w) / 2;

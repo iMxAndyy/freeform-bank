@@ -110,9 +110,6 @@ public class FreeformBankPlugin extends Plugin
 	/** How long an item dropped into another tab's section waits for the game to move it there */
 	private static final int PENDING_DROP_TICKS = 5;
 	private static final int CLOSE_BUTTON_FALLBACK_WIDTH = 32;
-	private static final String LEGACY_BANKTAGS_GROUP = "banktags";
-	private static final String LEGACY_LAST_TAB_KEY = "tab";
-	private static final String LEGACY_TAG_PREFIX = "freeform tab ";
 
 	@Inject
 	private Client client;
@@ -146,6 +143,9 @@ public class FreeformBankPlugin extends Plugin
 
 	@Inject
 	private BoxImageOverlay boxImageOverlay;
+
+	@Inject
+	private BoxLabelOverlay boxLabelOverlay;
 
 	@Inject
 	private BoxImages boxImages;
@@ -269,6 +269,7 @@ public class FreeformBankPlugin extends Plugin
 		}
 		overlayManager.add(newItemsOverlay);
 		overlayManager.add(boxImageOverlay);
+		overlayManager.add(boxLabelOverlay);
 		// The folder people put box background images in (.runelite/plugin-data/freeform-bank)
 		executor.execute(() ->
 		{
@@ -285,14 +286,6 @@ public class FreeformBankPlugin extends Plugin
 		});
 		overlayManager.add(groupBoxOverlay);
 		mouseManager.registerMouseListener(groupBoxEditor);
-
-		// Early versions opened hidden Bank Tags tags. If Bank Tags remembers one as the last open tab, it would
-		// reopen an empty view, so forget it.
-		String lastTag = configManager.getConfiguration(LEGACY_BANKTAGS_GROUP, LEGACY_LAST_TAB_KEY);
-		if (lastTag != null && lastTag.startsWith(LEGACY_TAG_PREFIX))
-		{
-			configManager.setConfiguration(LEGACY_BANKTAGS_GROUP, LEGACY_LAST_TAB_KEY, "");
-		}
 
 		clientThread.invokeLater(this::redrawBank);
 	}
@@ -312,6 +305,7 @@ public class FreeformBankPlugin extends Plugin
 		}
 		overlayManager.remove(newItemsOverlay);
 		overlayManager.remove(boxImageOverlay);
+		overlayManager.remove(boxLabelOverlay);
 		boxImages.setDirectory(null);
 		overlayManager.remove(groupBoxOverlay);
 		mouseManager.unregisterMouseListener(groupBoxEditor);
@@ -769,8 +763,6 @@ public class FreeformBankPlugin extends Plugin
 	 */
 	private int[] syncLayout(int tab)
 	{
-		migrateUnsortedRows(tab);
-
 		int[] saved = layoutStore.getLayout(tab);
 		if (saved == null)
 		{
@@ -791,9 +783,8 @@ public class FreeformBankPlugin extends Plugin
 				layout = LayoutSync.move(layout, from, drop.square, drop.insert);
 				changed = true;
 			}
-			else if (id >= 0)
+			else
 			{
-				// (Fillers aren't worth highlighting)
 				newItems.add(id);
 			}
 		}
@@ -829,29 +820,6 @@ public class FreeformBankPlugin extends Plugin
 			}
 		}
 		return rows;
-	}
-
-	/**
-	 * Early versions put new items in "unsorted" rows at the top of a tab, and group boxes were placed relative to the
-	 * rows below them. Those rows are now ordinary rows, so move the boxes down to stay around the same items.
-	 */
-	private void migrateUnsortedRows(int tab)
-	{
-		int rows = layoutStore.getUnsortedRows(tab);
-		if (rows <= 0)
-		{
-			return;
-		}
-		for (GroupBox box : groupBoxStore.get(tab))
-		{
-			for (GroupBox.Part part : box.getParts())
-			{
-				part.setRow1(part.getRow1() + rows);
-				part.setRow2(part.getRow2() + rows);
-			}
-		}
-		groupBoxStore.save(tab);
-		layoutStore.setUnsortedRows(tab, 0);
 	}
 
 	/**
