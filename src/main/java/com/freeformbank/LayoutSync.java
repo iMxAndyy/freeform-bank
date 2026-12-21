@@ -151,6 +151,57 @@ final class LayoutSync
 		return new Result(l, unsortedRows, changed);
 	}
 
+	/**
+	 * Move the item at one square to another, the way the bank's own Swap / Insert setting works.
+	 * <p>
+	 * Swap exchanges the two squares. Insert puts the item at the target and shuffles the items in between along
+	 * by one, stopping at the first gap, so gaps elsewhere in the layout are kept.
+	 *
+	 * @return the new layout (longer than before if the target is past the end)
+	 */
+	static int[] move(int[] layout, int from, int to, boolean insert)
+	{
+		int[] l = layout.length > Math.max(from, to) ? layout.clone() : pad(layout, Math.max(from, to) + 1);
+		if (from == to || l[from] == EMPTY)
+		{
+			return l;
+		}
+
+		if (!insert)
+		{
+			int item = l[from];
+			l[from] = l[to];
+			l[to] = item;
+			return l;
+		}
+
+		int item = l[from];
+		if (from < to)
+		{
+			// Shift items between back by one, up to the nearest gap before the target
+			int i = to;
+			while (i > from && l[i] != EMPTY)
+			{
+				--i;
+			}
+			l[from] = EMPTY;
+			System.arraycopy(l, i + 1, l, i, to - i);
+		}
+		else
+		{
+			// Shift items between forward by one, up to the nearest gap after the target
+			int i = to;
+			while (i < from && l[i] != EMPTY)
+			{
+				++i;
+			}
+			l[from] = EMPTY;
+			System.arraycopy(l, to, l, to + 1, i - to);
+		}
+		l[to] = item;
+		return l;
+	}
+
 	private static boolean rowEmpty(int[] l, int row)
 	{
 		for (int i = row * ROW; i < (row + 1) * ROW && i < l.length; ++i)

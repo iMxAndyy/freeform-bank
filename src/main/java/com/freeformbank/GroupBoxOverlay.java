@@ -26,6 +26,7 @@ class GroupBoxOverlay extends Overlay
 	private static final Stroke BORDER = new BasicStroke(1);
 	private static final Stroke DASHED = new BasicStroke(1, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 10, new float[]{4, 3}, 0);
 	private static final Color LABEL_BACKGROUND = new Color(0, 0, 0, 190);
+	private static final Color CUT_COLOR = new Color(255, 60, 60);
 
 	private final Client client;
 	private final FreeformBankPlugin plugin;
@@ -86,15 +87,18 @@ class GroupBoxOverlay extends Overlay
 		{
 			int rowA = Math.max(0, start[0]);
 			int rowB = Math.max(0, end[0]);
-			Rectangle r = grid.boxBounds(Math.min(rowA, rowB), Math.min(start[1], end[1]), Math.max(rowA, rowB), Math.max(start[1], end[1]));
-			g.setColor(config.boxColor());
+			GroupBox.Part part = new GroupBox.Part(rowA, start[1], rowB, end[1]);
+			Rectangle r = grid.boxBounds(part.getRow1(), part.getCol1(), part.getRow2(), part.getCol2());
+			// Red when letting go would cut these squares out of a box, rather than add them
+			boolean cut = GroupBox.enclosing(store.get(tab), part) != null;
+			g.setColor(cut ? CUT_COLOR : config.boxColor());
 			g.setStroke(DASHED);
 			g.drawRect(r.x, r.y, r.width, r.height);
 		}
 		else if (editor.isEditing())
 		{
 			// Hint along the bottom of the item area
-			String hint = "Editing boxes: drag to draw, right-click a box to change it";
+			String hint = "Editing boxes: drag to draw, drag inside a box to cut, right-click a box to change it";
 			FontMetrics fm = g.getFontMetrics();
 			int w = fm.stringWidth(hint) + 6;
 			int x = area.x + (area.width - w) / 2;

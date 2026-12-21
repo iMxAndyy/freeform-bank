@@ -136,4 +136,37 @@ public class LayoutSyncTest
 		assertArrayEquals(new int[]{E, 103}, r.getLayout());
 		assertEquals(0, r.getUnsortedRows());
 	}
+
+	@Test
+	public void swapExchangesSquares()
+	{
+		assertArrayEquals(new int[]{3, 2, 1}, LayoutSync.move(new int[]{1, 2, 3}, 0, 2, false));
+	}
+
+	@Test
+	public void moveIntoAGap()
+	{
+		assertArrayEquals(new int[]{E, 2, 1}, LayoutSync.move(new int[]{1, 2, E}, 0, 2, false));
+		assertArrayEquals(new int[]{E, 2, 1}, LayoutSync.move(new int[]{1, 2, E}, 0, 2, true));
+	}
+
+	@Test
+	public void moveBeyondTheEndGrowsTheLayout()
+	{
+		assertArrayEquals(new int[]{E, 2, E, E, 1}, LayoutSync.move(new int[]{1, 2}, 0, 4, false));
+	}
+
+	@Test
+	public void insertForwardShufflesBackToTheGap()
+	{
+		// Moving 1 to where 4 is: 2..4 shift back, the gap at index 4 is untouched
+		assertArrayEquals(new int[]{2, 3, 4, 1, E, 5}, LayoutSync.move(new int[]{1, 2, 3, 4, E, 5}, 0, 3, true));
+	}
+
+	@Test
+	public void insertBackwardShufflesForwardToTheGap()
+	{
+		// Moving 5 to index 0: items shift forward only as far as the first gap
+		assertArrayEquals(new int[]{5, 1, 2, E, 4, E}, LayoutSync.move(new int[]{1, 2, E, E, 4, 5}, 5, 0, true));
+	}
 }

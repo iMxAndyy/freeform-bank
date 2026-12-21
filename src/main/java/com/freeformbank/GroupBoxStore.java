@@ -51,6 +51,15 @@ class GroupBoxStore
 	}
 
 	/**
+	 * Replace a tab's boxes, e.g. when the tab has moved to another position.
+	 */
+	void set(int tab, List<GroupBox> boxes)
+	{
+		cache.put(tab, new ArrayList<>(boxes));
+		save(tab);
+	}
+
+	/**
 	 * Forget cached boxes, e.g. when the account changes.
 	 */
 	void clearCache()

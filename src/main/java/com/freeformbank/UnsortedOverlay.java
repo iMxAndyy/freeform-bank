@@ -41,29 +41,17 @@ class UnsortedOverlay extends Overlay
 			return null;
 		}
 
+		int tab = plugin.activeFreeformTab();
 		int rows = plugin.getActiveUnsortedRows();
-		if (rows <= 0)
-		{
-			return null;
-		}
-
 		Widget items = client.getWidget(InterfaceID.Bankmain.ITEMS);
-		if (items == null || items.isHidden())
+		if (tab <= 0 || rows <= 0 || items == null || items.isHidden())
 		{
 			return null;
 		}
 
-		Widget first = items.getChild(0);
-		Widget last = items.getChild(rows * LayoutSync.ROW - 1);
-		if (first == null || last == null)
-		{
-			return null;
-		}
-
-		Rectangle a = first.getBounds();
-		Rectangle b = last.getBounds();
-		Rectangle box = a.union(b);
-		box.grow(3, 2);
+		// Rows -rows..-1 of the sorted area are the unsorted rows above it
+		BankGrid grid = new BankGrid(tab, items.getBounds(), items.getScrollY(), rows);
+		Rectangle box = grid.boxBounds(-rows, 0, -1, LayoutSync.ROW - 1);
 
 		Shape oldClip = g.getClip();
 		g.setClip(items.getBounds());

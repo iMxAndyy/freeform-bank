@@ -20,6 +20,8 @@ class BankGrid
 {
 	static final int CELL_W = BANK_ITEM_WIDTH + BANK_ITEM_X_PADDING;
 	static final int CELL_H = BANK_ITEM_HEIGHT + BANK_ITEM_Y_PADDING;
+	/** Where the first column starts, inside the bank's item area */
+	static final int START_X = BANK_ITEM_START_X;
 
 	/** The tab this snapshot is for */
 	int tab;
@@ -39,6 +41,14 @@ class BankGrid
 		col = Math.max(0, Math.min(BANK_ITEMS_PER_ROW - 1, col));
 		row = Math.max(0, row);
 		return new int[]{row - unsortedRows, col};
+	}
+
+	/**
+	 * @return whether a point is over the grid of squares (not, e.g., the tag tabs down the left side)
+	 */
+	boolean inGrid(Point p)
+	{
+		return bounds.contains(p) && p.x >= bounds.x + START_X - BANK_ITEM_X_PADDING / 2;
 	}
 
 	/**

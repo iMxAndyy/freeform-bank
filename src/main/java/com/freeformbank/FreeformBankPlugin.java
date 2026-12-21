@@ -1,12 +1,17 @@
 package com.freeformbank;
 
 import com.google.inject.Provides;
+import java.awt.Point;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
-import javax.annotation.Nullable;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import javax.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.ChatMessageType;
@@ -15,18 +20,14 @@ import net.runelite.api.FontID;
 import net.runelite.api.GameState;
 import net.runelite.api.Item;
 import net.runelite.api.ItemContainer;
-import net.runelite.api.Menu;
-import net.runelite.api.MenuEntry;
+import net.runelite.api.ScriptEvent;
 import net.runelite.api.ScriptID;
 import net.runelite.api.events.BeforeRender;
 import net.runelite.api.events.ClientTick;
 import net.runelite.api.events.GameStateChanged;
-import net.runelite.api.events.GameTick;
 import net.runelite.api.events.MenuOpened;
-import net.runelite.api.events.MenuOptionClicked;
 import net.runelite.api.events.ScriptPostFired;
 import net.runelite.api.events.ScriptPreFired;
-import net.runelite.api.events.VarbitChanged;
 import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.gameval.InventoryID;
 import net.runelite.api.gameval.VarbitID;
@@ -40,49 +41,43 @@ import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.ConfigChanged;
 import net.runelite.client.game.ItemManager;
+import net.runelite.client.game.ItemVariationMapping;
 import net.runelite.client.game.chatbox.ChatboxPanelManager;
 import net.runelite.client.input.MouseManager;
-import net.runelite.client.game.ItemVariationMapping;
 import net.runelite.client.plugins.Plugin;
-import net.runelite.client.plugins.PluginDependency;
 import net.runelite.client.plugins.PluginDescriptor;
-import net.runelite.client.plugins.banktags.BankTagsPlugin;
-import net.runelite.client.plugins.banktags.BankTagsService;
-import net.runelite.client.plugins.banktags.TagManager;
-import net.runelite.client.plugins.banktags.tabs.Layout;
-import net.runelite.client.plugins.banktags.tabs.LayoutManager;
+import net.runelite.client.plugins.bank.BankSearch;
 import net.runelite.client.ui.overlay.OverlayManager;
-import net.runelite.client.util.Text;
 
 /**
- * Shows each vanilla bank tab as a Bank Tags "layout" page, so items can be placed on any square.
+ * Lets each vanilla bank tab be laid out freely, with gaps.
  * <p>
- * How it works: for every vanilla tab (1-9) we register a hidden bank tag whose contents are "whatever is
- * currently in that vanilla tab". When you open a vanilla tab, we open that tag instead, with a layout we keep
- * in sync with the tab. The items you see are still the game's real bank items, so withdrawing works normally.
+ * How it works: the bank stays on the real vanilla tab, so every item is still the game's own item in its own bank
+ * slot. Each time the bank is drawn, we just move each item to its square in the freeform layout. Because the game
+ * still knows exactly which item each one is, withdrawing, placeholders and dragging items onto other tabs all work
+ * as normal. Only drags within the tab are kept from the game: those change the freeform layout instead of the
+ * game's own order.
  */
 @Slf4j
 @PluginDescriptor(
 	name = "Freeform Bank",
-	description = "Lay out each of your bank tabs freely, with gaps, using bank tag layouts",
+	description = "Lay out each of your bank tabs freely, with gaps",
 	tags = {"bank", "layout", "tabs", "organize"}
 )
-@PluginDependency(BankTagsPlugin.class)
 public class FreeformBankPlugin extends Plugin
 {
-	static final String TAG_PREFIX = "freeform tab ";
-	private static final String ACCOUNT_SEPARATOR = " acct ";
 	private static final int TAB_COUNT = 9;
 	private static final int[] TAB_VARBITS = {
 		VarbitID.BANK_TAB_1, VarbitID.BANK_TAB_2, VarbitID.BANK_TAB_3,
 		VarbitID.BANK_TAB_4, VarbitID.BANK_TAB_5, VarbitID.BANK_TAB_6,
 		VarbitID.BANK_TAB_7, VarbitID.BANK_TAB_8, VarbitID.BANK_TAB_9,
 	};
-	private static final int OPEN_OPTIONS = BankTagsService.OPTION_ALLOW_MODIFICATIONS | BankTagsService.OPTION_HIDE_TAG_NAME;
-	private static final String UNSORTED_KEY_PREFIX = "unsorted_";
-	private static final int FLASH_TICKS = 8;
-	/** Not over a vanilla tab. (-1 is used by vanillaTabNumber for "a tab, but we can't tell which") */
-	private static final int NO_TAB = -2;
+	private static final long DISK_SAVE_DELAY_MS = 1000;
+	/** bankmain_finishbuilding's scroll height argument, counted from the end of the int stack */
+	private static final int SCROLL_HEIGHT_ARG_FROM_END = 9;
+	private static final String LEGACY_BANKTAGS_GROUP = "banktags";
+	private static final String LEGACY_LAST_TAB_KEY = "tab";
+	private static final String LEGACY_TAG_PREFIX = "freeform tab ";
 
 	@Inject
 	private Client client;
@@ -100,16 +95,10 @@ public class FreeformBankPlugin extends Plugin
 	private ItemManager itemManager;
 
 	@Inject
-	private BankTagsService bankTagsService;
-
-	@Inject
-	private TagManager tagManager;
-
-	@Inject
-	private LayoutManager layoutManager;
-
-	@Inject
 	private ChatboxPanelManager chatboxPanelManager;
+
+	@Inject
+	private BankSearch bankSearch;
 
 	@Inject
 	private OverlayManager overlayManager;
@@ -127,40 +116,36 @@ public class FreeformBankPlugin extends Plugin
 	private GroupBoxStore groupBoxStore;
 
 	@Inject
+	private LayoutStore layoutStore;
+
+	@Inject
 	private MouseManager mouseManager;
 
-	/**
-	 * Real bank item ids (including placeholders) in each vanilla tab. Index 0 is unused.
-	 */
-	@SuppressWarnings("unchecked")
-	private final Set<Integer>[] tabItemIds = new Set[TAB_COUNT + 1];
-	/**
-	 * Canonical item ids in each vanilla tab, in vanilla order. Index 0 is unused.
-	 */
+	@Inject
+	private ScheduledExecutorService executor;
+
+	private ScheduledFuture<?> pendingDiskSave;
+
+	/** Canonical item ids in each vanilla tab, in vanilla order. Index 0 is unused. */
 	@SuppressWarnings("unchecked")
 	private final List<Integer>[] tabCanonical = new List[TAB_COUNT + 1];
+	/** The bank slot each vanilla tab starts at. Index 0 is unused. */
+	private final int[] tabStart = new int[TAB_COUNT + 1];
 
-	/** The vanilla tab (1-9) the player is on, or 0 for "all items" */
-	private int currentVanillaTab;
-	/** Open the freeform view on the next client tick */
-	private boolean pendingOpen;
-	/** A "View tab" click is waiting to see whether the server changes the tab */
-	private int awaitingTabTicks = -1;
-	/** Set while we change the current tab varbit ourselves, so we ignore our own change */
-	private boolean settingVarbit;
+	/** The tab the freeform layout was applied to when the bank was last drawn, or 0 */
+	private int appliedTab;
+	/** The unsorted rows of that tab */
+	private int appliedUnsortedRows;
 
 	private Widget toggleButton;
 
-	/** An item being dragged in the freeform view (-1 if none), its tab, and the vanilla tab under the mouse */
+	/** The item being dragged within a freeform tab (-1 if none), and where the mouse last was */
 	private int dragItemId = -1;
-	private int dragFromTab;
-	private int dragOverTab = NO_TAB;
+	private Point dragMouse;
 
-	/** Game ticks left of flashing the Freeform button, to show where to turn freeform back on */
-	private int flashTicks;
-
-	/** Names of the tags we've registered with Bank Tags, so they can be unregistered on shutdown */
-	private final Set<String> registeredTags = new HashSet<>();
+	/** What each tab (and the whole bank) held at the last rebuild, to spot tabs being moved. Null until known */
+	private List<Set<Integer>> lastTabContents;
+	private Set<Integer> lastBankItems;
 
 	@Provides
 	FreeformBankConfig provideConfig(ConfigManager configManager)
@@ -173,47 +158,54 @@ public class FreeformBankPlugin extends Plugin
 	{
 		for (int t = 1; t <= TAB_COUNT; ++t)
 		{
-			tabItemIds[t] = new HashSet<>();
 			tabCanonical[t] = new ArrayList<>();
 		}
 		overlayManager.add(unsortedOverlay);
 		overlayManager.add(groupBoxOverlay);
 		mouseManager.registerMouseListener(groupBoxEditor);
 
-		clientThread.invokeLater(() ->
+		// Early versions opened hidden Bank Tags tags. If Bank Tags remembers one as the last open tab, it would
+		// reopen an empty view, so forget it.
+		String lastTag = configManager.getConfiguration(LEGACY_BANKTAGS_GROUP, LEGACY_LAST_TAB_KEY);
+		if (lastTag != null && lastTag.startsWith(LEGACY_TAG_PREFIX))
 		{
-			if (isBankOpen())
-			{
-				currentVanillaTab = client.getVarbitValue(VarbitID.BANK_CURRENTTAB);
-				pendingOpen = config.enabled();
-			}
-		});
+			configManager.setConfiguration(LEGACY_BANKTAGS_GROUP, LEGACY_LAST_TAB_KEY, "");
+		}
+
+		clientThread.invokeLater(this::redrawBank);
 	}
 
 	@Override
 	protected void shutDown()
 	{
+		synchronized (this)
+		{
+			if (pendingDiskSave != null)
+			{
+				// Write any change still waiting right away, rather than dropping it
+				pendingDiskSave.cancel(false);
+				pendingDiskSave = null;
+				executor.execute(configManager::sendConfig);
+			}
+		}
 		overlayManager.remove(unsortedOverlay);
 		overlayManager.remove(groupBoxOverlay);
 		mouseManager.unregisterMouseListener(groupBoxEditor);
 		groupBoxEditor.setEditing(false);
 		groupBoxStore.clearCache();
+		layoutStore.clearCache();
+		appliedTab = 0;
+		dragItemId = -1;
 		clientThread.invokeLater(() ->
 		{
-			if (activeFreeformTab() > 0)
-			{
-				returnToVanilla();
-			}
 			if (toggleButton != null)
 			{
 				toggleButton.setHidden(true);
 				toggleButton = null;
 			}
-			registeredTags.forEach(tagManager::unregisterTag);
-			registeredTags.clear();
+			// Put the items back in the game's own order
+			redrawBank();
 		});
-		pendingOpen = false;
-		awaitingTabTicks = -1;
 	}
 
 	// ---- Switching accounts ----
@@ -225,75 +217,14 @@ public class FreeformBankPlugin extends Plugin
 		{
 			// Forget everything we knew about the previous account's bank
 			groupBoxStore.clearCache();
+			layoutStore.clearCache();
 			groupBoxEditor.setEditing(false);
+			lastTabContents = null;
+			lastBankItems = null;
+			appliedTab = 0;
 			for (int t = 1; t <= TAB_COUNT; ++t)
 			{
-				tabItemIds[t] = new HashSet<>();
 				tabCanonical[t] = new ArrayList<>();
-			}
-			currentVanillaTab = 0;
-			pendingOpen = false;
-			awaitingTabTicks = -1;
-		}
-	}
-
-	// ---- Following the player's vanilla tab ----
-
-	@Subscribe
-	public void onVarbitChanged(VarbitChanged event)
-	{
-		if (event.getVarbitId() != VarbitID.BANK_CURRENTTAB || settingVarbit)
-		{
-			return;
-		}
-
-		int tab = event.getValue();
-		awaitingTabTicks = -1;
-		if (tab >= 1 && tab <= TAB_COUNT)
-		{
-			currentVanillaTab = tab;
-			pendingOpen = config.enabled();
-		}
-		else if (tab == 0)
-		{
-			currentVanillaTab = 0;
-		}
-	}
-
-	// Runs after Bank Tags' own handler (priority -1), which closes the open tag when a vanilla tab is clicked.
-	@Subscribe(priority = -2)
-	public void onMenuOptionClicked(MenuOptionClicked event)
-	{
-		String option = event.getMenuOption();
-		if (option.startsWith("View tab"))
-		{
-			// If the server changes the tab we hear about it via onVarbitChanged. If the player clicked the
-			// tab the server already thinks is open, nothing changes, so we reopen that tab ourselves.
-			awaitingTabTicks = 0;
-		}
-		else if (option.equals("View all items"))
-		{
-			currentVanillaTab = 0;
-			pendingOpen = false;
-			awaitingTabTicks = -1;
-		}
-	}
-
-	@Subscribe
-	public void onGameTick(GameTick event)
-	{
-		if (flashTicks > 0)
-		{
-			--flashTicks;
-			updateToggleButton();
-		}
-
-		if (awaitingTabTicks >= 0 && ++awaitingTabTicks >= 2)
-		{
-			awaitingTabTicks = -1;
-			if (currentVanillaTab >= 1 && config.enabled())
-			{
-				pendingOpen = true;
 			}
 		}
 	}
@@ -306,340 +237,26 @@ public class FreeformBankPlugin extends Plugin
 			// Left the freeform view (or closed the bank): stop editing boxes
 			groupBoxEditor.setEditing(false);
 		}
-
-		String open = bankTagsService.getActiveTag();
-		if (open != null && isFreeformTag(open) && activeFreeformTab() == 0 && isBankOpen())
-		{
-			// Bank Tags remembered a freeform tab from a different account: close it and open this account's one
-			bankTagsService.closeBankTag();
-			currentVanillaTab = client.getVarbitValue(VarbitID.BANK_CURRENTTAB);
-			pendingOpen = config.enabled();
-		}
-
-		if (!pendingOpen)
-		{
-			return;
-		}
-		if (!isBankOpen())
-		{
-			return;
-		}
-		pendingOpen = false;
-
-		String active = bankTagsService.getActiveTag();
-		if (active != null && !isFreeformTag(active))
-		{
-			// The player has one of their own Bank Tags tabs open, leave it alone
-			return;
-		}
-		if (config.enabled() && currentVanillaTab >= 1 && currentVanillaTab <= TAB_COUNT)
-		{
-			openFreeform(currentVanillaTab);
-		}
 	}
 
-	private void openFreeform(int tab)
-	{
-		String tag = tagName(tab);
-		if (tag == null)
-		{
-			return;
-		}
-		if (registeredTags.add(tag))
-		{
-			tagManager.registerTag(tag, itemId -> tabItemIds[tab].contains(itemId));
-		}
+	// ---- Laying out the tab ----
 
-		rebuildTabMembership();
-		syncSavedLayout(tag, tab);
-
-		// Like Bank Tags does for its own tabs: show the bank as "all items" filtered down to our tag
-		setCurrentTabVarbit(0);
-		bankTagsService.openBankTag(tag, OPEN_OPTIONS);
-	}
-
-	private void returnToVanilla()
-	{
-		// Go back to the tab whose freeform page is open, so switching the view off keeps you on the same tab
-		int open = activeFreeformTab();
-		if (open > 0)
-		{
-			currentVanillaTab = open;
-		}
-		setCurrentTabVarbit(currentVanillaTab);
-		bankTagsService.closeBankTag();
-	}
-
-	private void setCurrentTabVarbit(int value)
-	{
-		settingVarbit = true;
-		try
-		{
-			client.setVarbit(VarbitID.BANK_CURRENTTAB, value);
-		}
-		finally
-		{
-			settingVarbit = false;
-		}
-	}
-
-	/**
-	 * Freeform layouts always mirror the vanilla tab, so remove the Bank Tags options for editing a layout by hand
-	 * (duplicating items, removing squares, removing the hidden tag). These are client-side RuneLite options only.
-	 */
-	@Subscribe(priority = -10)
-	public void onMenuOpened(MenuOpened event)
-	{
-		if (activeFreeformTab() <= 0)
-		{
-			return;
-		}
-
-		Menu menu = client.getMenu();
-		MenuEntry[] entries = menu.getMenuEntries();
-		MenuEntry[] kept = Arrays.stream(entries)
-			.filter(e -> !(e.getParam1() == InterfaceID.Bankmain.ITEMS && isLayoutEditOption(e.getOption())))
-			.toArray(MenuEntry[]::new);
-		if (kept.length != entries.length)
-		{
-			menu.setMenuEntries(kept);
-		}
-
-		groupBoxEditor.addMenuEntries(activeFreeformTab());
-	}
-
-	private static boolean isLayoutEditOption(String option)
-	{
-		String o = Text.removeTags(option);
-		return o.equals("Duplicate-item") || o.equals("Remove-layout") || o.startsWith("Remove-tag");
-	}
-
-	// ---- Moving items between tabs ----
-
-	/**
-	 * Watch for an item from the freeform view being dropped on a vanilla tab. Bank Tags blocks that drop, since the
-	 * item isn't at its real bank position, so instead we turn the freeform view off for the player to make the move
-	 * in the normal bank. We follow the whole drag, remembering which tab is under the mouse, and act when it ends.
-	 */
-	@Subscribe(priority = 1)
-	public void onBeforeRender(BeforeRender event)
-	{
-		Widget dragged = client.getDraggedWidget();
-		int fromTab = activeFreeformTab();
-		boolean draggingItem = client.isDraggingWidget() && dragged != null && fromTab > 0
-			&& dragged.getId() == InterfaceID.Bankmain.ITEMS && dragged.getItemId() > 0;
-
-		if (draggingItem)
-		{
-			if (dragItemId == -1)
-			{
-				log.debug("Drag started: item {} in freeform tab {}", dragged.getItemId(), fromTab);
-			}
-			dragItemId = dragged.getItemId();
-			dragFromTab = fromTab;
-			Widget tab = vanillaTabUnderMouse();
-			dragOverTab = tab == null ? NO_TAB : vanillaTabNumber(tab);
-			return;
-		}
-
-		if (dragItemId == -1)
-		{
-			return;
-		}
-
-		// The drag just ended
-		int overTab = dragOverTab;
-		int from = dragFromTab;
-		log.debug("Drag ended: item {}, over tab {} (from tab {})", dragItemId, overTab, from);
-		dragItemId = -1;
-		dragOverTab = NO_TAB;
-
-		if (overTab == NO_TAB)
-		{
-			logTabsUnderMouse();
-			return;
-		}
-		if (overTab == from)
-		{
-			return;
-		}
-
-		exitFreeform("Items can't be moved between tabs in the freeform view.");
-	}
-
-	/**
-	 * Debug help: describe the tab bar widgets under the mouse, so a drop that wasn't recognised can be diagnosed.
-	 */
-	private void logTabsUnderMouse()
-	{
-		if (!log.isDebugEnabled())
-		{
-			return;
-		}
-		Widget tabs = client.getWidget(InterfaceID.Bankmain.TABS);
-		net.runelite.api.Point m = client.getMouseCanvasPosition();
-		if (tabs == null)
-		{
-			log.debug("No tab bar widget");
-			return;
-		}
-		log.debug("Tab bar bounds {}, mouse {},{}", tabs.getBounds(), m.getX(), m.getY());
-		for (Widget[] children : new Widget[][]{tabs.getDynamicChildren(), tabs.getStaticChildren(), tabs.getNestedChildren()})
-		{
-			if (children == null)
-			{
-				continue;
-			}
-			for (Widget w : children)
-			{
-				if (w != null && w.getBounds().contains(m.getX(), m.getY()))
-				{
-					log.debug("  under mouse: id {} index {} hidden {} name '{}' actions {}",
-						w.getId(), w.getIndex(), w.isHidden(), w.getName(), Arrays.toString(w.getActions()));
-				}
-			}
-		}
-	}
-
-	/**
-	 * Turn the freeform view off so the player can do something it doesn't support in the normal bank, and point
-	 * them at the button to turn it back on.
-	 */
-	private void exitFreeform(String why)
-	{
-		groupBoxEditor.setEditing(false);
-		flashTicks = FLASH_TICKS;
-		client.addChatMessage(ChatMessageType.GAMEMESSAGE, "",
-			why + " Freeform view turned off so you can do this in the normal bank."
-				+ " Click the Freeform button on the bank to turn it back on.", null);
-		// After the drag has finished; onConfigChanged switches back to the vanilla view
-		clientThread.invokeLater(() -> config.enabled(false));
-	}
-
-	/**
-	 * @return the vanilla tab button under the mouse, if any
-	 */
-	@Nullable
-	Widget vanillaTabUnderMouse()
-	{
-		Widget tabs = client.getWidget(InterfaceID.Bankmain.TABS);
-		if (tabs == null || tabs.isHidden())
-		{
-			return null;
-		}
-
-		net.runelite.api.Point m = client.getMouseCanvasPosition();
-		Widget fallback = null;
-		for (Widget[] children : new Widget[][]{tabs.getDynamicChildren(), tabs.getStaticChildren(), tabs.getNestedChildren()})
-		{
-			if (children == null)
-			{
-				continue;
-			}
-			for (Widget w : children)
-			{
-				if (w == null || w.isHidden() || !w.getBounds().contains(m.getX(), m.getY()))
-				{
-					continue;
-				}
-				if (hasAction(w))
-				{
-					return w;
-				}
-				if (fallback == null)
-				{
-					fallback = w;
-				}
-			}
-		}
-		// Part of the tab bar with no options of its own (e.g. a tab's icon): still counts as dropping on a tab
-		return fallback;
-	}
-
-	private static boolean hasAction(Widget w)
-	{
-		String[] actions = w.getActions();
-		if (actions == null)
-		{
-			return false;
-		}
-		for (String a : actions)
-		{
-			if (a != null && !a.isEmpty())
-			{
-				return true;
-			}
-		}
-		return false;
-	}
-
-	/**
-	 * @return 1-9 for a numbered tab, 0 for the "all items" tab, or -1 if unknown
-	 */
-	static int vanillaTabNumber(Widget w)
-	{
-		String[] actions = w.getActions();
-		if (actions == null)
-		{
-			return -1;
-		}
-		for (String a : actions)
-		{
-			if (a == null)
-			{
-				continue;
-			}
-			String action = Text.removeTags(a);
-			if (action.equals("View all items"))
-			{
-				return 0;
-			}
-			if (action.startsWith("View tab"))
-			{
-				String digits = action.replaceAll("[^0-9]", "");
-				if (!digits.isEmpty())
-				{
-					return Integer.parseInt(digits);
-				}
-			}
-		}
-		return -1;
-	}
-
-	// ---- Keeping layouts in sync with the vanilla tabs ----
-
-	// Higher priority than Bank Tags, so we update the layout before it gets drawn. Otherwise Bank Tags would add
-	// any new items to the bottom of the layout itself before we get a chance to put them in the unsorted row.
-	@Subscribe(priority = 10)
+	@Subscribe
 	public void onScriptPreFired(ScriptPreFired event)
 	{
 		if (event.getScriptId() == ScriptID.BANKMAIN_BUILD)
 		{
-			// bankmain_build decides which items are shown by asking our tag which items it contains, so the
-			// tab contents must be up to date before it runs. Otherwise an item that just turned into a
-			// placeholder (or just arrived) would be filtered out, and Bank Tags would draw a "layout ghost".
 			rebuildTabMembership();
-			return;
+			detectTabMoves();
 		}
-		if (event.getScriptId() != ScriptID.BANKMAIN_FINISHBUILDING)
+		else if (event.getScriptId() == ScriptID.BANKMAIN_FINISHBUILDING)
 		{
-			return;
-		}
-
-		int tab = activeFreeformTab();
-		Layout active = bankTagsService.getActiveLayout();
-		if (tab <= 0 || active == null)
-		{
-			return;
-		}
-
-		rebuildTabMembership();
-		LayoutSync.Result result = LayoutSync.sync(active.getLayout(), getUnsortedRows(tab), tabCanonical[tab], this::matchKey);
-		if (result.isChanged())
-		{
-			applyTo(active, result.getLayout());
-			layoutManager.saveLayout(active);
-			setUnsortedRows(tab, result.getUnsortedRows());
+			// The game has just placed the items in its own order; move them to their freeform squares
+			appliedTab = 0;
+			if (config.enabled())
+			{
+				applyLayout();
+			}
 		}
 	}
 
@@ -651,48 +268,327 @@ public class FreeformBankPlugin extends Plugin
 			return;
 		}
 
-		int tab = activeFreeformTab();
-		if (tab > 0)
+		if (appliedTab > 0)
 		{
 			Widget title = client.getWidget(InterfaceID.Bankmain.TITLE);
 			if (title != null)
 			{
-				title.setText("Tab " + tab + " <col=ff981f>(freeform)</col>");
+				title.setText("Tab " + appliedTab + " <col=ff981f>(freeform)</col>");
 			}
 		}
 		updateToggleButton();
 	}
 
 	/**
-	 * Make sure the saved layout for a tab exists and matches the tab's contents, before it gets opened.
+	 * Move the open tab's items to their squares in its freeform layout. Runs just before bankmain_finishbuilding,
+	 * after the game has placed the items itself.
 	 */
-	private void syncSavedLayout(String tag, int tab)
+	private void applyLayout()
 	{
-		Layout saved = layoutManager.loadLayout(tag);
-		if (saved == null)
+		int tab = client.getVarbitValue(VarbitID.BANK_CURRENTTAB);
+		ItemContainer bank = client.getItemContainer(InventoryID.BANK);
+		Widget itemsWidget = client.getWidget(InterfaceID.Bankmain.ITEMS);
+		if (tab < 1 || tab > TAB_COUNT || bank == null || itemsWidget == null || client.getAccountHash() == -1)
 		{
-			int[] initial = LayoutSync.initial(tabCanonical[tab]);
-			layoutManager.saveLayout(new Layout(tag, initial));
-			setUnsortedRows(tab, 0);
 			return;
 		}
 
-		LayoutSync.Result result = LayoutSync.sync(saved.getLayout(), getUnsortedRows(tab), tabCanonical[tab], this::matchKey);
-		if (result.isChanged())
+		// The tab's items are its own bank slots, one widget per slot
+		int start = tabStart[tab];
+		int count = client.getVarbitValue(TAB_VARBITS[tab - 1]);
+		Map<Integer, Widget> widgets = new HashMap<>();
+		for (int slot = start; slot < start + count; ++slot)
 		{
-			layoutManager.saveLayout(new Layout(tag, result.getLayout()));
-			setUnsortedRows(tab, result.getUnsortedRows());
+			Widget w = itemsWidget.getChild(slot);
+			Item item = bank.getItem(slot);
+			if (w == null || item == null)
+			{
+				return;
+			}
+			if (w.isHidden())
+			{
+				// Some of the tab is hidden, e.g. by a bank search: leave the game's own view alone
+				return;
+			}
+			if (w.getItemId() != item.getId())
+			{
+				// Never move an item unless we're certain which bank slot it is
+				log.debug("Slot {} shows item {} but holds {}; not applying the freeform layout", slot, w.getItemId(), item.getId());
+				return;
+			}
+			widgets.put(itemManager.canonicalize(item.getId()), w);
+			// Decide what happens to a drop at the moment the mouse is released, before the game acts on it
+			w.setOnDragCompleteListener((JavaScriptCallback) this::onItemDragComplete);
+		}
+
+		int[] saved = layoutStore.getLayout(tab);
+		int unsortedRows = layoutStore.getUnsortedRows(tab);
+		int[] layout;
+		if (saved == null)
+		{
+			layout = LayoutSync.initial(tabCanonical[tab]);
+			unsortedRows = 0;
+			layoutStore.setLayout(tab, layout);
+			layoutStore.setUnsortedRows(tab, 0);
+		}
+		else
+		{
+			LayoutSync.Result result = LayoutSync.sync(saved, unsortedRows, tabCanonical[tab], this::matchKey);
+			layout = result.getLayout();
+			if (result.isChanged())
+			{
+				unsortedRows = result.getUnsortedRows();
+				layoutStore.setLayout(tab, layout);
+				layoutStore.setUnsortedRows(tab, unsortedRows);
+			}
+		}
+
+		for (int pos = 0; pos < layout.length; ++pos)
+		{
+			if (layout[pos] == LayoutSync.EMPTY)
+			{
+				continue;
+			}
+			Widget w = widgets.remove(layout[pos]);
+			if (w == null)
+			{
+				continue;
+			}
+			w.setOriginalX(BankGrid.START_X + (pos % LayoutSync.ROW) * BankGrid.CELL_W);
+			w.setOriginalY((pos / LayoutSync.ROW) * BankGrid.CELL_H);
+			w.revalidate();
+		}
+		if (!widgets.isEmpty())
+		{
+			log.debug("Items with no square in tab {}'s layout: {}", tab, widgets.keySet());
+		}
+
+		// Make the bank scroll far enough for the whole layout, plus a spare row to drag items into
+		int rows = (layout.length + LayoutSync.ROW - 1) / LayoutSync.ROW + 1;
+		int[] stack = client.getIntStack();
+		int heightArg = client.getIntStackSize() - SCROLL_HEIGHT_ARG_FROM_END;
+		stack[heightArg] = Math.max(stack[heightArg], rows * BankGrid.CELL_H);
+
+		appliedTab = tab;
+		appliedUnsortedRows = unsortedRows;
+	}
+
+	/**
+	 * Redraw the bank, e.g. after the layout or the on/off setting changes.
+	 */
+	private void redrawBank()
+	{
+		if (isBankOpen())
+		{
+			bankSearch.layoutBank();
 		}
 	}
 
-	private static void applyTo(Layout layout, int[] items)
+	// ---- Moving items within the tab ----
+
+	/**
+	 * While an item in a freeform tab is being dragged, keep the game from reordering items when it's dropped on
+	 * another item: in freeform, moving within the tab only changes the layout. Drops anywhere else, like on another
+	 * vanilla tab, go to the game as normal. When the drag ends over the item area, move the item in the layout.
+	 */
+	@Subscribe
+	public void onBeforeRender(BeforeRender event)
 	{
-		layout.resize(items.length);
-		for (int i = 0; i < items.length; ++i)
+		Widget dragged = client.getDraggedWidget();
+		boolean draggingItem = client.isDraggingWidget() && dragged != null && activeFreeformTab() > 0
+			&& dragged.getId() == InterfaceID.Bankmain.ITEMS && dragged.getItemId() > 0;
+
+		if (draggingItem)
 		{
-			layout.setItemAtPos(items[i], i);
+			dragItemId = dragged.getItemId();
+			net.runelite.api.Point m = client.getMouseCanvasPosition();
+			dragMouse = new Point(m.getX(), m.getY());
+
+			Widget on = client.getDraggedOnWidget();
+			if (on != null && on.getId() == InterfaceID.Bankmain.ITEMS)
+			{
+				// Nulling the drop target each frame is how a drop is cancelled (Bank Tags does the same)
+				client.setDraggedOnWidget(null);
+			}
+			return;
+		}
+
+		if (dragItemId == -1)
+		{
+			return;
+		}
+
+		// The drag just ended
+		int itemId = dragItemId;
+		Point mouse = dragMouse;
+		dragItemId = -1;
+		dragMouse = null;
+		moveInLayout(itemId, mouse);
+	}
+
+	/**
+	 * Runs when a drag of one of the tab's items ends, before the game acts on the drop. Dropping onto another item
+	 * would make the game reorder the real tab (swap or insert), so in freeform that drop is cancelled; the layout
+	 * is changed instead (see {@link #onBeforeRender}). Drops onto anything else, like another tab, go ahead.
+	 */
+	private void onItemDragComplete(ScriptEvent ev)
+	{
+		Widget target = ev.getTarget();
+		if (appliedTab > 0 && target != null && target.getId() == InterfaceID.Bankmain.ITEMS)
+		{
+			client.setDraggedOnWidget(null);
 		}
 	}
+
+	private void moveInLayout(int itemId, Point mouse)
+	{
+		int tab = activeFreeformTab();
+		Widget itemsWidget = client.getWidget(InterfaceID.Bankmain.ITEMS);
+		if (tab <= 0 || itemsWidget == null || mouse == null)
+		{
+			return;
+		}
+
+		BankGrid grid = new BankGrid(tab, itemsWidget.getBounds(), itemsWidget.getScrollY(), 0);
+		if (!grid.inGrid(mouse))
+		{
+			// Dropped somewhere else (another tab, the inventory, ...): the game handles it
+			return;
+		}
+
+		int[] layout = layoutStore.getLayout(tab);
+		if (layout == null)
+		{
+			return;
+		}
+		int from = indexOf(layout, itemManager.canonicalize(itemId));
+		if (from < 0)
+		{
+			return;
+		}
+
+		int[] cell = grid.cellAt(mouse);
+		int to = cell[0] * LayoutSync.ROW + cell[1];
+		boolean insert = client.getVarbitValue(VarbitID.BANK_INSERTMODE) == 1;
+		layoutStore.setLayout(tab, LayoutSync.move(layout, from, to, insert));
+		log.debug("Moved item {} from square {} to {} in tab {}", itemId, from, to, tab);
+		clientThread.invokeLater(this::redrawBank);
+	}
+
+	private static int indexOf(int[] layout, int itemId)
+	{
+		for (int i = 0; i < layout.length; ++i)
+		{
+			if (layout[i] == itemId)
+			{
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	@Subscribe(priority = -10)
+	public void onMenuOpened(MenuOpened event)
+	{
+		int tab = activeFreeformTab();
+		if (tab > 0)
+		{
+			groupBoxEditor.addMenuEntries(tab);
+		}
+	}
+
+	// ---- Following tabs that are moved ----
+
+	/**
+	 * Vanilla tabs can be dragged to swap or reorder them. The bank then holds the same items, but whole tabs have
+	 * changed number. Spot that by comparing each tab with what each tab held last time, and move the saved layouts,
+	 * unsorted rows and group boxes to follow their tabs.
+	 */
+	private void detectTabMoves()
+	{
+		ItemContainer bank = client.getItemContainer(InventoryID.BANK);
+		if (bank == null)
+		{
+			return;
+		}
+
+		List<Set<Integer>> now = new ArrayList<>();
+		now.add(new HashSet<>());
+		for (int t = 1; t <= TAB_COUNT; ++t)
+		{
+			now.add(new HashSet<>(tabCanonical[t]));
+		}
+		Set<Integer> allItems = new HashSet<>();
+		for (Item item : bank.getItems())
+		{
+			if (item.getId() >= 0)
+			{
+				allItems.add(itemManager.canonicalize(item.getId()));
+			}
+		}
+
+		List<Set<Integer>> before = lastTabContents;
+		boolean sameItems = allItems.equals(lastBankItems);
+		lastTabContents = now;
+		lastBankItems = allItems;
+
+		// Only a rearrangement if the bank holds exactly the same items as before
+		if (before == null || !sameItems)
+		{
+			return;
+		}
+
+		int[] source = TabMatcher.match(before, now);
+		if (source != null)
+		{
+			moveTabData(source, TabMatcher.emptied(source));
+		}
+	}
+
+	/**
+	 * @param source  for each tab, the tab whose data should now be its own (0 or itself to leave it)
+	 * @param emptied tabs whose data should be cleared
+	 */
+	private void moveTabData(int[] source, Set<Integer> emptied)
+	{
+		if (client.getAccountHash() == -1)
+		{
+			return;
+		}
+
+		log.debug("Tabs moved: {} (emptied {})", Arrays.toString(source), emptied);
+
+		// Read everything first, so a swap doesn't overwrite a tab before its data has been moved
+		int[][] layouts = new int[TAB_COUNT + 1][];
+		int[] unsorted = new int[TAB_COUNT + 1];
+		List<List<GroupBox>> boxes = new ArrayList<>();
+		boxes.add(new ArrayList<>());
+		for (int t = 1; t <= TAB_COUNT; ++t)
+		{
+			layouts[t] = layoutStore.getLayout(t);
+			unsorted[t] = layoutStore.getUnsortedRows(t);
+			boxes.add(new ArrayList<>(groupBoxStore.get(t)));
+		}
+
+		for (int t = 1; t <= TAB_COUNT; ++t)
+		{
+			int from = source[t];
+			if (from != 0 && from != t)
+			{
+				layoutStore.setLayout(t, layouts[from]);
+				layoutStore.setUnsortedRows(t, unsorted[from]);
+				groupBoxStore.set(t, boxes.get(from));
+			}
+			else if (emptied.contains(t))
+			{
+				layoutStore.setLayout(t, null);
+				layoutStore.setUnsortedRows(t, 0);
+				groupBoxStore.set(t, new ArrayList<>());
+			}
+		}
+	}
+
+	// ---- What is in each tab ----
 
 	/**
 	 * Work out which items are in which vanilla tab. The bank container lists tab 1's items first, then tab 2's,
@@ -711,19 +607,16 @@ public class FreeformBankPlugin extends Plugin
 		for (int t = 1; t <= TAB_COUNT; ++t)
 		{
 			int count = client.getVarbitValue(TAB_VARBITS[t - 1]);
-			Set<Integer> ids = new HashSet<>();
 			List<Integer> canonical = new ArrayList<>();
 			for (int i = idx; i < idx + count && i < items.length; ++i)
 			{
 				int id = items[i].getId();
-				if (id < 0)
+				if (id >= 0)
 				{
-					continue;
+					canonical.add(itemManager.canonicalize(id));
 				}
-				ids.add(id);
-				canonical.add(itemManager.canonicalize(id));
 			}
-			tabItemIds[t] = ids;
+			tabStart[t] = idx;
 			tabCanonical[t] = canonical;
 			idx += count;
 		}
@@ -740,26 +633,7 @@ public class FreeformBankPlugin extends Plugin
 
 	int getActiveUnsortedRows()
 	{
-		int tab = activeFreeformTab();
-		return tab > 0 ? getUnsortedRows(tab) : 0;
-	}
-
-	private int getUnsortedRows(int tab)
-	{
-		Integer rows = configManager.getRSProfileConfiguration(FreeformBankConfig.GROUP, UNSORTED_KEY_PREFIX + tab, Integer.class);
-		return rows == null ? 0 : rows;
-	}
-
-	private void setUnsortedRows(int tab, int rows)
-	{
-		if (rows == 0)
-		{
-			configManager.unsetRSProfileConfiguration(FreeformBankConfig.GROUP, UNSORTED_KEY_PREFIX + tab);
-		}
-		else
-		{
-			configManager.setRSProfileConfiguration(FreeformBankConfig.GROUP, UNSORTED_KEY_PREFIX + tab, rows);
-		}
+		return activeFreeformTab() > 0 ? appliedUnsortedRows : 0;
 	}
 
 	// ---- The on/off button ----
@@ -809,8 +683,7 @@ public class FreeformBankPlugin extends Plugin
 		boolean on = config.enabled();
 		toggleButton.setName("Freeform view");
 		toggleButton.setText(on ? "Freeform: ON" : "Freeform: OFF");
-		boolean flashOn = flashTicks > 0 && flashTicks % 2 == 0;
-		toggleButton.setTextColor(flashOn ? 0xffffff : on ? 0x00ff00 : 0xff981f);
+		toggleButton.setTextColor(on ? 0x00ff00 : 0xff981f);
 		toggleButton.setHidden(false);
 		toggleButton.revalidate();
 	}
@@ -846,17 +719,15 @@ public class FreeformBankPlugin extends Plugin
 
 	private void resetLayout(int tab)
 	{
-		String tag = tagName(tab);
-		if (tag == null || activeFreeformTab() != tab)
+		if (activeFreeformTab() != tab)
 		{
 			return;
 		}
 
 		rebuildTabMembership();
-		layoutManager.saveLayout(new Layout(tag, LayoutSync.initial(tabCanonical[tab])));
-		setUnsortedRows(tab, 0);
-		// Reopen so Bank Tags loads the fresh layout
-		openFreeform(tab);
+		layoutStore.setLayout(tab, LayoutSync.initial(tabCanonical[tab]));
+		layoutStore.setUnsortedRows(tab, 0);
+		redrawBank();
 	}
 
 	private void toggle()
@@ -868,79 +739,55 @@ public class FreeformBankPlugin extends Plugin
 	@Subscribe
 	public void onConfigChanged(ConfigChanged event)
 	{
-		if (!event.getGroup().equals(FreeformBankConfig.GROUP) || !event.getKey().equals("enabled"))
+		if (!event.getGroup().equals(FreeformBankConfig.GROUP))
 		{
 			return;
 		}
 
-		clientThread.invokeLater(() ->
+		scheduleDiskSave();
+
+		if (event.getKey().equals("enabled"))
 		{
-			if (!isBankOpen())
+			clientThread.invokeLater(() ->
 			{
-				return;
-			}
-			if (config.enabled())
-			{
-				if (currentVanillaTab == 0)
+				if (!config.enabled())
 				{
-					currentVanillaTab = client.getVarbitValue(VarbitID.BANK_CURRENTTAB);
+					groupBoxEditor.setEditing(false);
 				}
-				pendingOpen = true;
-			}
-			else if (activeFreeformTab() > 0)
-			{
-				returnToVanilla();
-			}
-			updateToggleButton();
-		});
+				redrawBank();
+				updateToggleButton();
+			});
+		}
+	}
+
+	// ---- Saving to disk ----
+
+	/**
+	 * RuneLite only writes settings to disk every few minutes and when the client closes normally, so a crash would
+	 * lose recent layout changes. Write them about a second after the last change instead; waiting a moment means
+	 * moving several items in a row is written once.
+	 */
+	private synchronized void scheduleDiskSave()
+	{
+		if (pendingDiskSave != null)
+		{
+			pendingDiskSave.cancel(false);
+		}
+		pendingDiskSave = executor.schedule(() ->
+		{
+			log.debug("Writing freeform layouts to disk");
+			configManager.sendConfig();
+		}, DISK_SAVE_DELAY_MS, TimeUnit.MILLISECONDS);
 	}
 
 	// ---- Helpers ----
 
 	/**
-	 * The hidden tag (and so the saved layout) for a vanilla tab on the logged in account. Each account gets its own,
-	 * so accounts sharing a RuneLite profile don't share layouts.
-	 *
-	 * @return the tag name, or null if no account is logged in
-	 */
-	@Nullable
-	private String tagName(int tab)
-	{
-		String suffix = accountSuffix();
-		return suffix == null ? null : TAG_PREFIX + tab + suffix;
-	}
-
-	@Nullable
-	private String accountSuffix()
-	{
-		long hash = client.getAccountHash();
-		return hash == -1 ? null : ACCOUNT_SEPARATOR + Long.toHexString(hash);
-	}
-
-	private static boolean isFreeformTag(String tag)
-	{
-		return tag.startsWith(TAG_PREFIX);
-	}
-
-	/**
-	 * @return the vanilla tab whose freeform view is open, or 0 if none
+	 * @return the vanilla tab currently shown in the freeform layout, or 0 if none
 	 */
 	int activeFreeformTab()
 	{
-		String tag = bankTagsService.getActiveTag();
-		String suffix = accountSuffix();
-		if (tag == null || suffix == null || !isFreeformTag(tag) || !tag.endsWith(suffix))
-		{
-			return 0;
-		}
-		try
-		{
-			return Integer.parseInt(tag.substring(TAG_PREFIX.length(), tag.length() - suffix.length()));
-		}
-		catch (NumberFormatException e)
-		{
-			return 0;
-		}
+		return isBankOpen() ? appliedTab : 0;
 	}
 
 	private boolean isBankOpen()
