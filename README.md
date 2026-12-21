@@ -1,36 +1,131 @@
 # Freeform Bank
 
-A RuneLite plugin that lets you lay out each of your vanilla bank tabs freely: items can go on any square, with gaps.
+A RuneLite plugin that lets you lay out each of your bank tabs freely: put items on any square, leave gaps, draw
+named boxes around groups of items, and show the same item in more than one place.
 
-- Works on your real bank tabs (1-9). Items are only moved on screen, so withdrawing, placeholders and dragging
-  items onto other tabs all work as normal. The game's own order isn't changed.
-- Drag items within a tab to rearrange the freeform layout (follows the bank's Swap / Insert setting).
-- Items newly added to a tab go in the first free square, so nothing else moves, and are highlighted until you
-  move them.
-- **Group boxes**: hold **Ctrl** and drag over the bank to draw boxes around groups of items. Drawing over
-  a box grows it; drawing inside a box cuts squares out of it. Hold Ctrl and right-click a box to name it, recolour
-  it, change its border style, delete it, or put an image behind it: put the image in
-  `.runelite/plugin-data/freeform-bank` and type its file name. Hold Ctrl and drag a box's name to move it anywhere
-  inside the box.
-- **Duplicate items**: right-click an item and choose Duplicate-item to show it on another square too. Drag a copy
-  onto another tab's button (or into another tab's section in the combined view) to show the item in that tab as
-  well, without moving the real item. Every copy is the same bank item, so withdrawing from any of them withdraws it.
-- **Bank fillers** are hidden in freeform, since freeform layouts have real gaps; a setting shows them instead,
-  each on its own square.
-- Layouts and boxes are saved per account, follow their tab if you move tabs around, and are written to disk
-  about a second after each change.
-- The **All items tab** setting chooses how the all-items view works: *Normal* (the game's own view), *Separate
-  tab* (only the items not in any tab, laid out freely), or *Combined view* (those items, then every tab's freeform
-  layout below them, with a labelled divider between each). In the combined view, dropping an item anywhere in
-  another tab's section moves it to that tab, onto the square it was dropped on.
-- The small grid button beside the bank's close button switches between the freeform layout (button pressed in)
-  and the game's own order. Right-click it to reset the open tab's layout.
+Your real bank is never rearranged. Items are only moved on screen, so withdrawing, depositing, placeholders and
+moving items between tabs all work as normal, and if you turn the plugin off your bank looks exactly as it did.
+
+## Getting started
+
+1. Install **Freeform Bank** from the Plugin Hub.
+2. Open your bank. A small square button with a grid icon appears just left of the bank's close (X) button.
+3. Click it to turn freeform on (the button looks pressed in). Click it again to go back to the game's own view.
+
+The first time you open a tab in freeform, its items are laid out in the game's order. From then on, the layout is
+yours. The bank's title shows "(freeform)" while a tab is in the freeform view.
+
+## Arranging items
+
+- **Move an item**: drag it to any square, including empty ones and the spare row below the last item. This follows
+  the bank's own **Swap** / **Insert** setting (the buttons at the bottom of the bank):
+  - *Swap* exchanges the two squares.
+  - *Insert* puts the item on the square and shuffles the items in between along by one, stopping at the first gap,
+    so the rest of your layout stays put.
+- **Move an item to another tab**: drag it onto that tab's button at the top of the bank, as usual. This really moves
+  it to that tab.
+- **New items**: anything newly added to a tab goes in the first free square, so nothing else moves. It's outlined
+  until you move it, or until you leave the tab or close the bank.
+- **Start a tab again**: right-click the grid button and choose **Reset tab layout**, then confirm. The tab's layout goes
+  back to the game's order. Its boxes stay.
+- **Searching the bank** shows the game's normal search results; freeform comes back when you clear the search.
+
+## Group boxes
+
+Boxes are drawn around groups of squares to mark them out. Everything about boxes is done while holding **Ctrl**.
+While Ctrl is held over the bank, a hint along the bottom reminds you what you can do, and clicks don't withdraw items.
+
+- **Draw a box**: hold Ctrl and drag across the squares you want inside it.
+- **Grow a box**: draw a new box that overlaps it. The two join into one box, which can be L-shaped or any other
+  shape made of squares.
+- **Cut squares out of a box**: draw entirely inside an existing box (the outline turns red). Those squares are
+  removed from it. If that splits the box in two, the smaller piece is removed, so a box is always one piece.
+- **Box options**: hold Ctrl and right-click a box:
+  - **Name box** / **Rename box**: type a name (up to 30 characters).
+  - **Remove name**.
+  - **Change colour**: pick a colour. The colour's opacity slider fades the whole border.
+  - **Border style**: Rope, Chain, Wooden frame, Stone, Gilded or Simple line. Textured borders are gently tinted with
+    the box's colour.
+  - **Set background image** / **Remove background image** (see below).
+  - **Delete box**.
+- **Move a box's name**: names start in the box's top-left square. Hold Ctrl and drag the name anywhere inside the
+  box, for example so it doesn't cover an item. Long names are shortened to fit the box.
+
+### Background images
+
+1. Put an image (.png, .jpg, .gif or .bmp) in the folder `.runelite/plugin-data/freeform-bank` in your user folder.
+   The plugin creates this folder the first time it runs.
+2. Hold Ctrl, right-click a box and choose **Set background image**.
+3. Type the image's file name. You can leave off the extension (`teleports` finds `teleports.png`).
+
+The image is shown behind the box's items. How it fits the box and how see-through it is are set in the plugin's
+settings (**Box image fit** and **Box image opacity**). Large images are scaled down to 512 pixels on their longest
+side.
+
+## Duplicate items
+
+You can show the same item on more than one square, or in more than one tab. Every copy is the same bank item:
+withdrawing from any of them withdraws the real item, and they all show its real quantity.
+
+- **Make a copy**: right-click an item and choose **Duplicate-item**. The copy appears in the next free square after
+  the item. Drag it wherever you like.
+- **Tell copies apart**: copies have a small chain-link icon in their top-right corner, and their right-click options
+  end in "(copy)". The real item has neither.
+- **Show an item in another tab too**: drag a copy onto another tab's button (or, in the all-items combined view,
+  into another tab's section). Only the copy moves; the real item stays where it is in your bank.
+- **Remove a copy**: right-click it and choose **Remove-duplicate**. You can also remove the real item's square this
+  way if it has copies, and a copy takes its place as the one shown.
+- If the item becomes a placeholder, its copies show the placeholder too. If it leaves the bank entirely, its copies
+  go as well. If you move the real item to another tab, its copies stay where they are.
+- To stop **Duplicate-item** appearing in menus, turn off **Duplicate items** in the settings. Copies you've already
+  made stay.
+
+## The all-items tab
+
+The **All items tab** setting chooses what happens when you open the bank's all-items tab (the leftmost tab):
+
+- **Normal**: the game's own all-items view, without freeform.
+- **Separate tab** (the default): only the items that aren't in any of your numbered tabs, laid out freely like any
+  other tab.
+- **Combined view**: those items, then each numbered tab's own freeform layout below them, with a labelled divider
+  above each tab. Each section is the same layout you see when you open that tab, so changes made here show there
+  too.
+  - Drag within a section to rearrange that tab.
+  - Drag an item into another tab's section (onto an item or an empty square) to move it to that tab. It lands on the
+    square you dropped it on.
+  - Boxes can be drawn in any section. A box drawn in the row just below a section makes that section taller.
+  - **Reset tab layout** asks whether to reset just the items not in a tab, or every tab shown.
+
+## Bank fillers
+
+Freeform layouts have real gaps, so bank fillers aren't needed and are hidden by default. To show them, turn on
+**Show bank fillers** in the settings. Each filler then gets its own square that you can move like any item. Newly
+shown fillers go in the first free squares and are highlighted like new items.
+
+## Settings
+
+| Setting | What it does |
+| --- | --- |
+| Highlight new items | Outline items newly added to a tab until you move them |
+| New item highlight colour | The colour of that outline |
+| New group box colour | The colour new boxes are given |
+| Box image opacity | How strongly box background images show (0-100%) |
+| Box image fit | *Fill (crop edges)* (cover the box, cropping the edges), *Stretch* (to the box's shape) or *Whole image* (fit inside the box) |
+| Box border style | The border new boxes get, and boxes not given their own |
+| All items tab | *Normal*, *Separate tab* or *Combined view* (see above) |
+| Show bank fillers | Show bank fillers in freeform, each on its own square |
+| Duplicate items | Offer Duplicate-item when right-clicking an item |
+
+## Saving
+
+Layouts, boxes and copies are saved for each game account separately, and written to disk about a second after each
+change. If you move or swap your bank tabs around, their layouts and boxes move with them.
 
 ## Bugs and suggestions
 
 Found a problem or have an idea? Open an issue at https://github.com/iMxAndyy/freeform-bank/issues
 
-## Running it
+## Building it yourself
 
 ```
 ./gradlew run
