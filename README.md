@@ -25,6 +25,10 @@ A RuneLite plugin that lets you lay out each of your vanilla bank tabs freely: i
 - The small grid button beside the bank's close button switches between the freeform layout (button pressed in)
   and the game's own order. Right-click it to reset the open tab's layout.
 
+## Bugs and suggestions
+
+Found a problem or have an idea? Open an issue at https://github.com/iMxAndyy/freeform-bank/issues
+
 ## Running it
 
 ```
