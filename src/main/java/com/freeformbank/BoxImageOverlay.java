@@ -11,7 +11,7 @@ import java.awt.RenderingHints;
 import java.awt.Shape;
 import java.awt.geom.Area;
 import java.awt.image.BufferedImage;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import javax.inject.Inject;
@@ -37,11 +37,22 @@ class BoxImageOverlay extends Overlay
 	private final FreeformBankConfig config;
 	private final GroupBoxStore store;
 	private final BoxImages images;
-	private static final int MAX_CACHED_BORDERS = 64;
+	/** Finished borders kept for reuse; the least recently drawn go first once there are more than this */
+	private static final int MAX_CACHED_BORDERS = 256;
+	/** New borders drawn per frame at most, so opening a bank full of boxes doesn't stall a frame */
+	private static final int MAX_NEW_BORDERS_PER_FRAME = 3;
 	private static final Color LABEL = new Color(0xFF981F);
 	private static final Color DIVIDER_DARK = new Color(30, 27, 22);
 	private static final Color DIVIDER_LIGHT = new Color(96, 88, 76);
-	private final Map<String, CachedBorder> borders = new HashMap<>();
+	private final Map<String, CachedBorder> borders = new LinkedHashMap<String, CachedBorder>(64, 0.75f, true)
+	{
+		@Override
+		protected boolean removeEldestEntry(Map.Entry<String, CachedBorder> eldest)
+		{
+			return size() > MAX_CACHED_BORDERS;
+		}
+	};
+	private int newBordersThisFrame;
 
 	@Inject
 	BoxImageOverlay(Client client, FreeformBankPlugin plugin, FreeformBankConfig config, GroupBoxStore store, BoxImages images)
@@ -72,6 +83,7 @@ class BoxImageOverlay extends Overlay
 
 		Rectangle area = items.getBounds();
 		Shape oldClip = g.getClip();
+		newBordersThisFrame = 0;
 		for (BankGrid grid : grids)
 		{
 			drawTabBackground(g, grid, area);
@@ -79,6 +91,9 @@ class BoxImageOverlay extends Overlay
 		for (BankGrid grid : grids)
 		{
 			drawImages(g, grid, area);
+		}
+		for (BankGrid grid : grids)
+		{
 			drawBorders(g, grid, items, area);
 		}
 		drawDividers(g, grids, area);
@@ -171,26 +186,35 @@ class BoxImageOverlay extends Overlay
 				continue;
 			}
 
+			// Skip boxes scrolled out of view before doing any work for them
+			Rectangle bounds = null;
+			for (GroupBox.Part p : box.getParts())
+			{
+				Rectangle r = local.boxBounds(p.getRow1(), p.getCol1(), p.getRow2(), p.getCol2());
+				bounds = bounds == null ? r : bounds.union(r);
+			}
+			int y = area.y + bounds.y + originY - items.getScrollY();
+			if (y + bounds.height < area.y || y > area.y + area.height)
+			{
+				continue;
+			}
+
 			BorderStyle style = box.borderStyle(config.defaultBorderStyle());
 			String key = box.getParts() + "|" + box.getColor() + "|" + style;
 			CachedBorder border = borders.get(key);
 			if (border == null)
 			{
-				if (borders.size() > MAX_CACHED_BORDERS)
+				if (newBordersThisFrame >= MAX_NEW_BORDERS_PER_FRAME)
 				{
-					borders.clear();
+					// Drawn on a following frame instead
+					continue;
 				}
+				++newBordersThisFrame;
 				Area outline = local.outline(box);
 				border = new CachedBorder(BoxBorder.render(outline, new Color(box.getColor(), true), style), outline.getBounds());
 				borders.put(key, border);
 			}
-
-			int x = area.x + border.bounds.x;
-			int y = area.y + border.bounds.y + originY - items.getScrollY();
-			if (y + border.bounds.height >= area.y && y <= area.y + area.height)
-			{
-				g.drawImage(border.image, x, y, null);
-			}
+			g.drawImage(border.image, area.x + border.bounds.x, y, null);
 		}
 	}
 
