@@ -3,23 +3,33 @@ package com.freeformbank;
 import java.awt.Color;
 import java.awt.Point;
 import java.awt.event.MouseEvent;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import javax.swing.SwingUtilities;
 import lombok.Getter;
+import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
+import net.runelite.api.KeyCode;
 import net.runelite.api.MenuAction;
+import net.runelite.api.MenuEntry;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.game.chatbox.ChatboxPanelManager;
+import net.runelite.client.game.chatbox.ChatboxTextMenuInput;
 import net.runelite.client.input.MouseAdapter;
+import net.runelite.client.plugins.bank.BankSearch;
 import net.runelite.client.ui.components.colorpicker.ColorPickerManager;
 import net.runelite.client.ui.components.colorpicker.RuneliteColorPicker;
 import net.runelite.client.util.ColorUtil;
+import net.runelite.client.util.Filepath;
 
 /**
- * Edit mode for group boxes. While editing, dragging over the bank's item area draws a box instead of moving
- * items, and right-clicking a box offers rename/colour/delete. Everything here is client-side only.
+ * Editing group boxes while Ctrl is held. With Ctrl held over a freeform tab, dragging draws a box (or grows or cuts
+ * one) instead of moving items, clicks don't reach the bank, and right-clicking a box offers its options (colour,
+ * border style, background image, delete).
+ * Everything here is client-side only.
  */
 @Singleton
 class GroupBoxEditor extends MouseAdapter
@@ -30,13 +40,15 @@ class GroupBoxEditor extends MouseAdapter
 	private final ColorPickerManager colorPickerManager;
 	private final GroupBoxStore store;
 	private final FreeformBankConfig config;
+	private final BoxImages boxImages;
+	private final BankSearch bankSearch;
 
+	/** Latest grid snapshots from the overlay, one per tab shown (empty when no freeform tab is showing) */
+	private volatile List<BankGrid> grids = Collections.emptyList();
+
+	/** The tab of the box being dragged out */
 	@Getter
-	private volatile boolean editing;
-
-	/** Latest grid snapshot from the overlay, or null when no freeform tab is showing */
-	private volatile BankGrid grid;
-
+	private volatile int dragTab;
 	/** The box being dragged out: {row, col} of where the drag started and where the mouse is now */
 	@Getter
 	private volatile int[] dragStart;
@@ -45,8 +57,11 @@ class GroupBoxEditor extends MouseAdapter
 
 	@Inject
 	GroupBoxEditor(Client client, ClientThread clientThread, ChatboxPanelManager chatboxPanelManager,
-		ColorPickerManager colorPickerManager, GroupBoxStore store, FreeformBankConfig config)
+		ColorPickerManager colorPickerManager, GroupBoxStore store, FreeformBankConfig config, BoxImages boxImages,
+		BankSearch bankSearch)
 	{
+		this.bankSearch = bankSearch;
+		this.boxImages = boxImages;
 		this.client = client;
 		this.clientThread = clientThread;
 		this.chatboxPanelManager = chatboxPanelManager;
@@ -55,16 +70,38 @@ class GroupBoxEditor extends MouseAdapter
 		this.config = config;
 	}
 
-	void setEditing(boolean editing)
+	/**
+	 * Stop drawing a box, e.g. when the bank closes.
+	 */
+	void cancelDrag()
 	{
-		this.editing = editing;
 		dragStart = null;
 		dragEnd = null;
 	}
 
-	void setGrid(BankGrid grid)
+	/**
+	 * @return whether Ctrl is held, so clicks in a freeform tab edit boxes. Call on the client thread.
+	 */
+	boolean isCtrlHeld()
 	{
-		this.grid = grid;
+		return client.isKeyPressed(KeyCode.KC_CONTROL);
+	}
+
+	void setGrids(List<BankGrid> grids)
+	{
+		this.grids = grids;
+	}
+
+	private BankGrid gridFor(int tab)
+	{
+		for (BankGrid g : grids)
+		{
+			if (g.getTab() == tab)
+			{
+				return g;
+			}
+		}
+		return null;
 	}
 
 	// ---- Drawing a box with the mouse (Swing thread) ----
@@ -72,13 +109,19 @@ class GroupBoxEditor extends MouseAdapter
 	@Override
 	public MouseEvent mousePressed(MouseEvent e)
 	{
-		BankGrid g = grid;
 		// A click while a right-click menu is open is choosing a menu option, not starting a box
-		if (!editing || g == null || client.isMenuOpen() || !SwingUtilities.isLeftMouseButton(e) || !g.getBounds().contains(e.getPoint()))
+		if (!e.isControlDown() || client.isMenuOpen() || !SwingUtilities.isLeftMouseButton(e))
+		{
+			return e;
+		}
+		BankGrid g = BankGrid.at(grids, e.getPoint());
+		if (g == null)
 		{
 			return e;
 		}
 
+		// The box belongs to the tab it was started in, even if the mouse goes past the end of its section
+		dragTab = g.getTab();
 		dragStart = g.cellAt(e.getPoint());
 		dragEnd = dragStart;
 		e.consume();
@@ -88,7 +131,7 @@ class GroupBoxEditor extends MouseAdapter
 	@Override
 	public MouseEvent mouseDragged(MouseEvent e)
 	{
-		BankGrid g = grid;
+		BankGrid g = gridFor(dragTab);
 		if (dragStart == null || g == null)
 		{
 			return e;
@@ -102,7 +145,7 @@ class GroupBoxEditor extends MouseAdapter
 	@Override
 	public MouseEvent mouseReleased(MouseEvent e)
 	{
-		BankGrid g = grid;
+		BankGrid g = gridFor(dragTab);
 		int[] start = dragStart;
 		if (start == null)
 		{
@@ -127,8 +170,7 @@ class GroupBoxEditor extends MouseAdapter
 	@Override
 	public MouseEvent mouseClicked(MouseEvent e)
 	{
-		BankGrid g = grid;
-		if (editing && g != null && !client.isMenuOpen() && SwingUtilities.isLeftMouseButton(e) && g.getBounds().contains(e.getPoint()))
+		if (e.isControlDown() && !client.isMenuOpen() && SwingUtilities.isLeftMouseButton(e) && BankGrid.at(grids, e.getPoint()) != null)
 		{
 			e.consume();
 		}
@@ -147,46 +189,47 @@ class GroupBoxEditor extends MouseAdapter
 
 	private void addBox(int tab, int[] start, int[] end)
 	{
-		// Boxes can't start inside the unsorted rows, which come and go
-		int rowA = Math.max(0, start[0]);
-		int rowB = Math.max(0, end[0]);
+		int rowA = start[0];
+		int rowB = end[0];
 
 		List<GroupBox> boxes = store.get(tab);
 		GroupBox box = GroupBox.add(boxes, new GroupBox.Part(rowA, start[1], rowB, end[1]), config.boxColor().getRGB());
-		store.save(tab);
-		if (box == null)
+		if (box != null)
 		{
-			// Merged into an existing box, which already has a label
-			return;
+			box.setBorder(config.defaultBorderStyle().name());
 		}
-
-		chatboxPanelManager.openTextInput("Label for this box (leave blank for none):")
-			.onDone((String label) -> clientThread.invoke(() ->
-			{
-				box.setLabel(label.trim());
-				store.save(tab);
-			}))
-			.build();
+		save(tab);
 	}
 
 	/**
-	 * Add box options to the right-click menu, when editing and the mouse is over a box. Called from MenuOpened.
+	 * Save a tab's boxes, and redraw the bank: in the combined all-items view, a box can change how tall its tab's
+	 * section is.
 	 */
-	void addMenuEntries(int tab)
+	private void save(int tab)
 	{
-		BankGrid g = grid;
-		if (!editing || g == null || g.getTab() != tab)
+		store.save(tab);
+		bankSearch.layoutBank();
+	}
+
+	/**
+	 * Add box options to the right-click menu, when Ctrl is held and the mouse is over a box. Called from MenuOpened.
+	 */
+	void addMenuEntries()
+	{
+		if (!isCtrlHeld())
 		{
 			return;
 		}
 
 		net.runelite.api.Point mouse = client.getMouseCanvasPosition();
 		Point p = new Point(mouse.getX(), mouse.getY());
-		if (!g.getBounds().contains(p))
+		BankGrid g = BankGrid.at(grids, p);
+		if (g == null)
 		{
 			return;
 		}
 
+		int tab = g.getTab();
 		int[] cell = g.cellAt(p);
 		List<GroupBox> boxes = store.get(tab);
 		// Topmost (most recently drawn) box first
@@ -198,7 +241,13 @@ class GroupBoxEditor extends MouseAdapter
 				continue;
 			}
 
-			String target = ColorUtil.wrapWithColorTag(box.getLabel().isEmpty() ? "Box" : box.getLabel(), new Color(box.getColor()));
+			// While editing boxes, the item under the mouse doesn't matter: show only the box's options (and Cancel)
+			MenuEntry[] cancelOnly = Arrays.stream(client.getMenu().getMenuEntries())
+				.filter(e -> e.getType() == MenuAction.CANCEL)
+				.toArray(MenuEntry[]::new);
+			client.getMenu().setMenuEntries(cancelOnly);
+
+			String target = ColorUtil.wrapWithColorTag("Box", new Color(box.getColor()));
 			client.getMenu().createMenuEntry(-1)
 				.setOption("Delete box")
 				.setTarget(target)
@@ -206,27 +255,87 @@ class GroupBoxEditor extends MouseAdapter
 				.onClick(e ->
 				{
 					boxes.remove(box);
-					store.save(tab);
+					save(tab);
 				});
 			client.getMenu().createMenuEntry(-1)
 				.setOption("Change colour")
 				.setTarget(target)
 				.setType(MenuAction.RUNELITE)
 				.onClick(e -> pickColour(tab, box));
+			if (box.getImage() != null)
+			{
+				client.getMenu().createMenuEntry(-1)
+					.setOption("Remove background image")
+					.setTarget(target)
+					.setType(MenuAction.RUNELITE)
+					.onClick(e ->
+					{
+						box.setImage(null);
+						store.save(tab);
+					});
+			}
 			client.getMenu().createMenuEntry(-1)
-				.setOption("Rename box")
+				.setOption("Border style")
 				.setTarget(target)
 				.setType(MenuAction.RUNELITE)
-				.onClick(e -> chatboxPanelManager.openTextInput("Label for this box (leave blank for none):")
-					.value(box.getLabel())
-					.onDone((String label) -> clientThread.invoke(() ->
-					{
-						box.setLabel(label.trim());
-						store.save(tab);
-					}))
-					.build());
+				.onClick(e -> askForBorderStyle(tab, box));
+			client.getMenu().createMenuEntry(-1)
+				.setOption("Set background image")
+				.setTarget(target)
+				.setType(MenuAction.RUNELITE)
+				.onClick(e -> askForImage(tab, box));
 			return;
 		}
+	}
+
+	/**
+	 * Offer the border styles in the chatbox, like the game's own "choose an option" menus.
+	 */
+	private void askForBorderStyle(int tab, GroupBox box)
+	{
+		BorderStyle current = box.borderStyle(config.defaultBorderStyle());
+		ChatboxTextMenuInput menu = chatboxPanelManager.openTextMenuInput("Border style for this box (now: " + current + ")");
+		BorderStyle[] styles = BorderStyle.values();
+		for (int i = 0; i < styles.length; ++i)
+		{
+			BorderStyle style = styles[i];
+			menu.option((i + 1) + ". " + style, () -> clientThread.invoke(() ->
+			{
+				box.setBorder(style.name());
+				store.save(tab);
+			}));
+		}
+		menu.build();
+	}
+
+	/**
+	 * Ask for the file name of an image in the plugin's folder, check it loads, then show it behind the box.
+	 */
+	private void askForImage(int tab, GroupBox box)
+	{
+		Filepath dir = boxImages.getDirectory();
+		String where = dir == null ? "the plugin's folder" : dir.toString();
+		chatboxPanelManager.openTextInput("Image file name, in " + where + "<br>(e.g. teleports.png):")
+			.value(box.getImage() == null ? "" : box.getImage())
+			.onDone((String input) ->
+			{
+				String name = input.trim();
+				if (name.isEmpty())
+				{
+					return;
+				}
+				boxImages.load(name, (found, error) -> clientThread.invoke(() ->
+				{
+					if (error != null)
+					{
+						client.addChatMessage(ChatMessageType.GAMEMESSAGE, "", "Couldn't use that image: " + error, null);
+						return;
+					}
+					box.setImage(found);
+					store.save(tab);
+				}));
+			})
+			.build();
 	}
 
 	private void pickColour(int tab, GroupBox box)

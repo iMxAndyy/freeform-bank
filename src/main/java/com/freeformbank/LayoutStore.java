@@ -11,8 +11,7 @@ import net.runelite.client.config.ConfigManager;
 import net.runelite.client.util.Text;
 
 /**
- * Saves each tab's freeform layout and unsorted row count in the logged in account's RuneLite profile, so every
- * account has its own.
+ * Saves each tab's freeform layout in the logged in account's RuneLite profile, so every account has its own.
  * <p>
  * A layout is a list of item ids, 8 per row, with -1 for an empty square. Early versions of the plugin kept layouts
  * in Bank Tags' settings; those are copied over the first time a tab is loaded.
@@ -79,6 +78,10 @@ class LayoutStore
 		configManager.setRSProfileConfiguration(FreeformBankConfig.GROUP, LAYOUT_PREFIX + tab, sb.toString());
 	}
 
+	/**
+	 * How many "unsorted" rows a tab had in early versions, which put new items in rows at the top. Only used to
+	 * move old group boxes to match; see {@link FreeformBankPlugin}.
+	 */
 	int getUnsortedRows(int tab)
 	{
 		Integer rows = configManager.getRSProfileConfiguration(FreeformBankConfig.GROUP, UNSORTED_PREFIX + tab, Integer.class);

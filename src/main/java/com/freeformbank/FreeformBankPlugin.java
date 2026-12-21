@@ -1,9 +1,15 @@
 package com.freeformbank;
 
 import com.google.inject.Provides;
+import static net.runelite.client.plugins.banktags.BankTagsPlugin.BANK_ITEM_HEIGHT;
+import static net.runelite.client.plugins.banktags.BankTagsPlugin.BANK_ITEM_WIDTH;
 import java.awt.Point;
+import java.awt.Rectangle;
+import java.awt.image.BufferedImage;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -12,29 +18,35 @@ import java.util.Set;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import javax.annotation.Nullable;
 import javax.inject.Inject;
+import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
-import net.runelite.api.FontID;
 import net.runelite.api.GameState;
 import net.runelite.api.Item;
+import net.runelite.api.ItemComposition;
 import net.runelite.api.ItemContainer;
+import net.runelite.api.MenuAction;
 import net.runelite.api.ScriptEvent;
 import net.runelite.api.ScriptID;
 import net.runelite.api.events.BeforeRender;
 import net.runelite.api.events.ClientTick;
 import net.runelite.api.events.GameStateChanged;
+import net.runelite.api.events.MenuEntryAdded;
+import net.runelite.api.events.MenuOptionClicked;
 import net.runelite.api.events.MenuOpened;
 import net.runelite.api.events.ScriptPostFired;
 import net.runelite.api.events.ScriptPreFired;
 import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.gameval.InventoryID;
+import net.runelite.api.gameval.ItemID;
 import net.runelite.api.gameval.VarbitID;
 import net.runelite.api.widgets.JavaScriptCallback;
 import net.runelite.api.widgets.Widget;
 import net.runelite.api.widgets.WidgetPositionMode;
-import net.runelite.api.widgets.WidgetTextAlignment;
+import net.runelite.api.widgets.WidgetConfig;
 import net.runelite.api.widgets.WidgetType;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
@@ -48,6 +60,8 @@ import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.plugins.bank.BankSearch;
 import net.runelite.client.ui.overlay.OverlayManager;
+import net.runelite.client.util.Filepath;
+import net.runelite.client.util.ImageUtil;
 
 /**
  * Lets each vanilla bank tab be laid out freely, with gaps.
@@ -61,12 +75,20 @@ import net.runelite.client.ui.overlay.OverlayManager;
 @Slf4j
 @PluginDescriptor(
 	name = "Freeform Bank",
+	internalName = "freeform-bank",
 	description = "Lay out each of your bank tabs freely, with gaps",
 	tags = {"bank", "layout", "tabs", "organize"}
 )
 public class FreeformBankPlugin extends Plugin
 {
 	private static final int TAB_COUNT = 9;
+	/**
+	 * The items at the top of the all-items view (those not in any of tabs 1-9), treated as their own tab for
+	 * freeform: their layout, boxes and so on are saved under this number.
+	 */
+	static final int ALL_ITEMS = 10;
+	/** The combined all-items view: the items not in any tab, then every tab's layout below them */
+	static final int COMBINED = 11;
 	private static final int[] TAB_VARBITS = {
 		VarbitID.BANK_TAB_1, VarbitID.BANK_TAB_2, VarbitID.BANK_TAB_3,
 		VarbitID.BANK_TAB_4, VarbitID.BANK_TAB_5, VarbitID.BANK_TAB_6,
@@ -75,6 +97,19 @@ public class FreeformBankPlugin extends Plugin
 	private static final long DISK_SAVE_DELAY_MS = 1000;
 	/** bankmain_finishbuilding's scroll height argument, counted from the end of the int stack */
 	private static final int SCROLL_HEIGHT_ARG_FROM_END = 9;
+	/** Ids for the button's art, drawn by the plugin. Negative so they don't clash with the game's */
+	private static final int BUTTON_NORMAL_SPRITE = -17101;
+	private static final int BUTTON_ACTIVE_SPRITE = -17102;
+	private static final int BUTTON_GAP = 3;
+	private static final int DEFAULT_BUTTON_HEIGHT = 22;
+	/**
+	 * Bank fillers are all the same item, so in layouts each filler in a tab is numbered instead: the first is this,
+	 * the next one less, and so on. (Negative, so they can never clash with a real item.)
+	 */
+	private static final int FIRST_FILLER_ID = -1000;
+	/** How long an item dropped into another tab's section waits for the game to move it there */
+	private static final int PENDING_DROP_TICKS = 5;
+	private static final int CLOSE_BUTTON_FALLBACK_WIDTH = 32;
 	private static final String LEGACY_BANKTAGS_GROUP = "banktags";
 	private static final String LEGACY_LAST_TAB_KEY = "tab";
 	private static final String LEGACY_TAG_PREFIX = "freeform tab ";
@@ -104,10 +139,16 @@ public class FreeformBankPlugin extends Plugin
 	private OverlayManager overlayManager;
 
 	@Inject
-	private UnsortedOverlay unsortedOverlay;
+	private NewItemsOverlay newItemsOverlay;
 
 	@Inject
 	private GroupBoxOverlay groupBoxOverlay;
+
+	@Inject
+	private BoxImageOverlay boxImageOverlay;
+
+	@Inject
+	private BoxImages boxImages;
 
 	@Inject
 	private GroupBoxEditor groupBoxEditor;
@@ -128,20 +169,86 @@ public class FreeformBankPlugin extends Plugin
 
 	/** Canonical item ids in each vanilla tab, in vanilla order. Index 0 is unused. */
 	@SuppressWarnings("unchecked")
-	private final List<Integer>[] tabCanonical = new List[TAB_COUNT + 1];
+	private final List<Integer>[] tabCanonical = new List[ALL_ITEMS + 1];
 	/** The bank slot each vanilla tab starts at. Index 0 is unused. */
-	private final int[] tabStart = new int[TAB_COUNT + 1];
+	private final int[] tabStart = new int[ALL_ITEMS + 1];
+	/** How many bank slots each tab has */
+	private final int[] tabSlots = new int[ALL_ITEMS + 1];
+	/**
+	 * What each bank slot is called in layouts: its canonical item id, a filler's number (see
+	 * {@link #FIRST_FILLER_ID}), or {@link LayoutSync#EMPTY} for an empty slot or a hidden filler
+	 */
+	private int[] slotIds = new int[0];
 
-	/** The tab the freeform layout was applied to when the bank was last drawn, or 0 */
+	/**
+	 * What the bank was showing in freeform when it was last drawn: a tab (1-9, {@link #ALL_ITEMS}), the
+	 * {@link #COMBINED} view, or 0 for none
+	 */
 	private int appliedTab;
-	/** The unsorted rows of that tab */
-	private int appliedUnsortedRows;
+	/** The tabs shown, in order down the item area: one, or several in the combined view */
+	private List<Section> appliedSections = new ArrayList<>();
+	/** Each shown tab's layout */
+	private Map<Integer, int[]> appliedLayouts = new HashMap<>();
+	/**
+	 * Items newly added to the tab (or tabs) being shown, highlighted until moved. Only kept while that view stays
+	 * open: switching tab or closing the bank clears them.
+	 */
+	private final Set<Integer> newItems = new HashSet<>();
+	private int newItemsTab;
 
-	private Widget toggleButton;
+	/** The Freeform button by the bank's close button */
+	private Widget buttonBackground;
+	/** The size the button's art was last drawn at (width * 1000 + height), or 0 */
+	private int buttonArtSize;
 
 	/** The item being dragged within a freeform tab (-1 if none), and where the mouse last was */
 	private int dragItemId = -1;
+	/** The bank slot of the item being dragged */
+	private int dragSlot = -1;
 	private Point dragMouse;
+	/** The bank slot of the item the dragged item was last over, or -1 */
+	private int dragOnSlot = -1;
+	/**
+	 * In the combined view, the tab whose section the dragged item was last over an empty part of, when that's sent to
+	 * the tab's button so the game moves the item there; or -1
+	 */
+	private int dragToTab = -1;
+
+	/**
+	 * Items dropped onto another tab's item in the combined view, waiting for the game to move them into that tab, and
+	 * the square each should then go on (by canonical item id)
+	 */
+	private final Map<Integer, PendingDrop> pendingDrops = new HashMap<>();
+
+	/**
+	 * Duplicates being shown, by the child of the bank's item area they're drawn on. A duplicate is drawn on a spare
+	 * item square (past the end of the bank), and clicking it is passed on to the real item's slot.
+	 */
+	private final Map<Integer, Copy> copies = new HashMap<>();
+	/** The squares duplicates were drawn on, to clear them before the bank is next drawn */
+	private final List<Widget> copyWidgets = new ArrayList<>();
+	/** The duplicate being dragged, if any */
+	private Copy dragCopy;
+
+	@AllArgsConstructor
+	private static class Copy
+	{
+		final int tab;
+		/** Its square in the tab's layout */
+		final int pos;
+		/** The real item's bank slot, and what it holds */
+		final int slot;
+		final int itemId;
+	}
+
+	@AllArgsConstructor
+	private static class PendingDrop
+	{
+		final int tab;
+		final int square;
+		final boolean insert;
+		final int tick;
+	}
 
 	/** What each tab (and the whole bank) held at the last rebuild, to spot tabs being moved. Null until known */
 	private List<Set<Integer>> lastTabContents;
@@ -156,11 +263,26 @@ public class FreeformBankPlugin extends Plugin
 	@Override
 	protected void startUp()
 	{
-		for (int t = 1; t <= TAB_COUNT; ++t)
+		for (int t = 1; t <= ALL_ITEMS; ++t)
 		{
 			tabCanonical[t] = new ArrayList<>();
 		}
-		overlayManager.add(unsortedOverlay);
+		overlayManager.add(newItemsOverlay);
+		overlayManager.add(boxImageOverlay);
+		// The folder people put box background images in (.runelite/plugin-data/freeform-bank)
+		executor.execute(() ->
+		{
+			try
+			{
+				Filepath dir = getPluginDirectory();
+				dir.createDirectories();
+				boxImages.setDirectory(dir);
+			}
+			catch (IOException e)
+			{
+				log.warn("Couldn't set up the Freeform Bank folder for box images", e);
+			}
+		});
 		overlayManager.add(groupBoxOverlay);
 		mouseManager.registerMouseListener(groupBoxEditor);
 
@@ -188,21 +310,27 @@ public class FreeformBankPlugin extends Plugin
 				executor.execute(configManager::sendConfig);
 			}
 		}
-		overlayManager.remove(unsortedOverlay);
+		overlayManager.remove(newItemsOverlay);
+		overlayManager.remove(boxImageOverlay);
+		boxImages.setDirectory(null);
 		overlayManager.remove(groupBoxOverlay);
 		mouseManager.unregisterMouseListener(groupBoxEditor);
-		groupBoxEditor.setEditing(false);
+		groupBoxEditor.cancelDrag();
 		groupBoxStore.clearCache();
 		layoutStore.clearCache();
 		appliedTab = 0;
 		dragItemId = -1;
+		pendingDrops.clear();
 		clientThread.invokeLater(() ->
 		{
-			if (toggleButton != null)
+			if (buttonBackground != null)
 			{
-				toggleButton.setHidden(true);
-				toggleButton = null;
+				buttonBackground.setHidden(true);
 			}
+			buttonBackground = null;
+			client.getSpriteOverrides().remove(BUTTON_NORMAL_SPRITE);
+			client.getSpriteOverrides().remove(BUTTON_ACTIVE_SPRITE);
+			buttonArtSize = 0;
 			// Put the items back in the game's own order
 			redrawBank();
 		});
@@ -218,11 +346,13 @@ public class FreeformBankPlugin extends Plugin
 			// Forget everything we knew about the previous account's bank
 			groupBoxStore.clearCache();
 			layoutStore.clearCache();
-			groupBoxEditor.setEditing(false);
+			groupBoxEditor.cancelDrag();
+			clearNewItems();
 			lastTabContents = null;
 			lastBankItems = null;
 			appliedTab = 0;
-			for (int t = 1; t <= TAB_COUNT; ++t)
+			pendingDrops.clear();
+			for (int t = 1; t <= ALL_ITEMS; ++t)
 			{
 				tabCanonical[t] = new ArrayList<>();
 			}
@@ -232,10 +362,14 @@ public class FreeformBankPlugin extends Plugin
 	@Subscribe
 	public void onClientTick(ClientTick event)
 	{
-		if (groupBoxEditor.isEditing() && activeFreeformTab() == 0)
+		if (!isBankOpen() && newItemsTab != 0)
 		{
-			// Left the freeform view (or closed the bank): stop editing boxes
-			groupBoxEditor.setEditing(false);
+			clearNewItems();
+		}
+		if (activeFreeformTab() == 0)
+		{
+			// Left the freeform view (or closed the bank) mid-drag
+			groupBoxEditor.cancelDrag();
 		}
 	}
 
@@ -253,6 +387,7 @@ public class FreeformBankPlugin extends Plugin
 		{
 			// The game has just placed the items in its own order; move them to their freeform squares
 			appliedTab = 0;
+			clearCopies();
 			if (config.enabled())
 			{
 				applyLayout();
@@ -268,12 +403,17 @@ public class FreeformBankPlugin extends Plugin
 			return;
 		}
 
+		if (appliedTab == 0 && newItemsTab != 0)
+		{
+			// Left the freeform tab (all items, a search, freeform turned off, ...)
+			clearNewItems();
+		}
 		if (appliedTab > 0)
 		{
 			Widget title = client.getWidget(InterfaceID.Bankmain.TITLE);
 			if (title != null)
 			{
-				title.setText("Tab " + appliedTab + " <col=ff981f>(freeform)</col>");
+				title.setText(tabName(appliedTab) + " <col=ff981f>(freeform)</col>");
 			}
 		}
 		updateToggleButton();
@@ -281,96 +421,437 @@ public class FreeformBankPlugin extends Plugin
 
 	/**
 	 * Move the open tab's items to their squares in its freeform layout. Runs just before bankmain_finishbuilding,
-	 * after the game has placed the items itself.
+	 * after the game has placed the items itself. In the combined all-items view, each tab's layout is placed one
+	 * below the other.
 	 */
 	private void applyLayout()
 	{
-		int tab = client.getVarbitValue(VarbitID.BANK_CURRENTTAB);
+		int view = client.getVarbitValue(VarbitID.BANK_CURRENTTAB);
+		if (view == 0)
+		{
+			switch (config.allItemsMode())
+			{
+				case SEPARATE:
+					view = ALL_ITEMS;
+					break;
+				case COMBINED:
+					view = COMBINED;
+					break;
+				default:
+					return;
+			}
+		}
 		ItemContainer bank = client.getItemContainer(InventoryID.BANK);
 		Widget itemsWidget = client.getWidget(InterfaceID.Bankmain.ITEMS);
-		if (tab < 1 || tab > TAB_COUNT || bank == null || itemsWidget == null || client.getAccountHash() == -1)
+		if (view < 1 || view > COMBINED || bank == null || itemsWidget == null || client.getAccountHash() == -1)
 		{
 			return;
 		}
 
+		// The tabs to show: just the one, or for the combined view the items not in any tab, then each tab in turn
+		List<Integer> tabs = new ArrayList<>();
+		if (view == COMBINED)
+		{
+			for (int t : new int[]{ALL_ITEMS, 1, 2, 3, 4, 5, 6, 7, 8, 9})
+			{
+				if (!tabCanonical[t].isEmpty())
+				{
+					tabs.add(t);
+				}
+			}
+		}
+		else
+		{
+			tabs.add(view);
+		}
+
+		// Check every item first, so the view is either all freeform or left as the game drew it
+		Map<Integer, Map<Integer, Widget>> widgetsByTab = new HashMap<>();
+		for (int tab : tabs)
+		{
+			Map<Integer, Widget> widgets = tabWidgets(tab, bank, itemsWidget);
+			if (widgets == null)
+			{
+				return;
+			}
+			widgetsByTab.put(tab, widgets);
+		}
+
+		if (view == ALL_ITEMS || view == COMBINED)
+		{
+			// Hide what isn't shown: the dividers, and in the separate tab the other tabs' items
+			int from = view == ALL_ITEMS ? tabStart[ALL_ITEMS] : 0;
+			int to = tabStart[ALL_ITEMS] + tabSlots[ALL_ITEMS];
+			Widget[] children = itemsWidget.getChildren();
+			for (int i = 0; children != null && i < children.length; ++i)
+			{
+				if (children[i] != null && (i < from || i >= to))
+				{
+					children[i].setHidden(true);
+				}
+			}
+		}
+		List<Widget> spares = spareSquares(itemsWidget, bank.getItems().length);
+
+		if (view != newItemsTab)
+		{
+			// New-item highlights only last while you stay on the view they arrived in
+			newItems.clear();
+			newItemsTab = view;
+		}
+		expirePendingDrops();
+
+		List<Section> sections = new ArrayList<>();
+		Map<Integer, int[]> layouts = new HashMap<>();
+		Set<Integer> inLayouts = new HashSet<>();
+		int y = 0;
+		for (int i = 0; i < tabs.size(); ++i)
+		{
+			int tab = tabs.get(i);
+			int[] layout = syncLayout(tab);
+			layouts.put(tab, layout);
+			for (int id : layout)
+			{
+				inLayouts.add(id);
+			}
+
+			Map<Integer, Widget> widgets = widgetsByTab.get(tab);
+			for (Widget w : widgets.values())
+			{
+				// Decide what happens to a drop at the moment the mouse is released, before the game acts on it
+				w.setOnDragCompleteListener((JavaScriptCallback) this::onItemDragComplete);
+			}
+			// The first square an item is on gets the real item; any more are duplicates of it
+			Map<Integer, Widget> placed = new HashMap<>();
+			for (int pos = 0; pos < layout.length; ++pos)
+			{
+				if (layout[pos] == LayoutSync.EMPTY)
+				{
+					continue;
+				}
+				int x = BankGrid.START_X + (pos % LayoutSync.ROW) * BankGrid.CELL_W;
+				int top = y + (pos / LayoutSync.ROW) * BankGrid.CELL_H;
+				Widget w = widgets.remove(layout[pos]);
+				if (w != null)
+				{
+					placed.put(layout[pos], w);
+					w.setOriginalX(x);
+					w.setOriginalY(top);
+					w.revalidate();
+					continue;
+				}
+				Widget real = placed.get(layout[pos]);
+				Widget square = real == null ? null : nextSpare(itemsWidget, spares);
+				if (square != null)
+				{
+					drawCopy(square, real, x, top);
+					copies.put(square.getIndex(), new Copy(tab, pos, real.getIndex(), real.getItemId()));
+				}
+			}
+			if (!widgets.isEmpty())
+			{
+				log.debug("Items with no square in tab {}'s layout: {}", tab, widgets.keySet());
+			}
+
+			int rows = Math.max(rowsOf(layout), boxRows(tab));
+			if (view == COMBINED)
+			{
+				rows = Math.max(1, rows);
+				boolean last = i == tabs.size() - 1;
+				int height = rows * BankGrid.CELL_H + Section.GAP;
+				// The last section takes everything below it, so items can be dropped further down
+				sections.add(new Section(tab, y, rows, last ? 0 : height));
+				y += height;
+			}
+			else
+			{
+				sections.add(Section.whole(tab));
+				// The whole layout, plus a spare row to drag items into
+				y = (rows + 1) * BankGrid.CELL_H;
+			}
+		}
+
+		// Items stay marked as new until they're moved, or leave the view
+		newItems.retainAll(inLayouts);
+
+		if (!config.showBankFillers())
+		{
+			hideFillers(view, bank, itemsWidget);
+		}
+
+		// Make the bank scroll far enough for the whole layout
+		int height = view == COMBINED ? y - Section.GAP + BankGrid.CELL_H : y;
+		int[] stack = client.getIntStack();
+		int heightArg = client.getIntStackSize() - SCROLL_HEIGHT_ARG_FROM_END;
+		if (view == ALL_ITEMS || view == COMBINED)
+		{
+			// The game's own height is for the whole all-items view, which isn't shown
+			stack[heightArg] = Math.max(height, itemsWidget.getHeight());
+		}
+		else
+		{
+			stack[heightArg] = Math.max(stack[heightArg], height);
+		}
+
+		appliedTab = view;
+		appliedSections = sections;
+		appliedLayouts = layouts;
+	}
+
+	/**
+	 * @return the bank's spare item squares (past the end of the bank, so not holding any item), to draw duplicates on
+	 */
+	private static List<Widget> spareSquares(Widget itemsWidget, int bankSize)
+	{
+		List<Widget> spares = new ArrayList<>();
+		Widget[] children = itemsWidget.getChildren();
+		for (int i = bankSize; children != null && i < children.length; ++i)
+		{
+			Widget c = children[i];
+			if (c != null && c.getOriginalWidth() == BANK_ITEM_WIDTH && c.getOriginalHeight() == BANK_ITEM_HEIGHT
+				&& (c.isSelfHidden() || c.getItemId() < 0))
+			{
+				spares.add(c);
+			}
+		}
+		return spares;
+	}
+
+	/**
+	 * @return a spare square to draw a duplicate on: one of the bank's own, or a new one if they've all been used
+	 */
+	private static Widget nextSpare(Widget itemsWidget, List<Widget> spares)
+	{
+		if (!spares.isEmpty())
+		{
+			return spares.remove(0);
+		}
+		Widget w = itemsWidget.createChild(-1, WidgetType.GRAPHIC);
+		w.setOriginalWidth(BANK_ITEM_WIDTH);
+		w.setOriginalHeight(BANK_ITEM_HEIGHT);
+		return w;
+	}
+
+	/**
+	 * Draw a duplicate of an item: the same item, count, name and options, on another square. Clicking it is passed on
+	 * to the real item (see {@link #onMenuOptionClicked}); dragging it only ever moves it within the layout.
+	 */
+	private void drawCopy(Widget c, Widget real, int x, int y)
+	{
+		c.setItemId(real.getItemId());
+		c.setItemQuantity(real.getItemQuantity());
+		c.setItemQuantityMode(real.getItemQuantityMode());
+		c.setName(real.getName());
+		c.setOpacity(real.getOpacity());
+		c.setBorderType(real.getBorderType());
+		c.clearActions();
+		String[] actions = real.getActions();
+		for (int i = 0; actions != null && i < actions.length; ++i)
+		{
+			if (actions[i] != null)
+			{
+				c.setAction(i, actions[i]);
+			}
+		}
+		c.setClickMask(real.getClickMask() | WidgetConfig.DRAG | WidgetConfig.DRAG_ON);
+		c.setDragDeadZone(real.getDragDeadZone());
+		c.setDragDeadTime(real.getDragDeadTime());
+		// Scroll the bank when dragged near its edge, like the real items (as Bank Tags does)
+		c.setOnDragListener(ScriptID.BANKMAIN_DRAGSCROLL, ScriptEvent.WIDGET_ID, ScriptEvent.WIDGET_INDEX,
+			ScriptEvent.MOUSE_X, ScriptEvent.MOUSE_Y, InterfaceID.Bankmain.SCROLLBAR, 0);
+		c.setOnDragCompleteListener((JavaScriptCallback) this::onItemDragComplete);
+		c.setHasListener(true);
+		c.setXPositionMode(real.getXPositionMode());
+		c.setYPositionMode(real.getYPositionMode());
+		c.setOriginalWidth(real.getOriginalWidth());
+		c.setOriginalHeight(real.getOriginalHeight());
+		c.setOriginalX(x);
+		c.setOriginalY(y);
+		c.setHidden(false);
+		c.revalidate();
+		copyWidgets.add(c);
+	}
+
+	/**
+	 * Take the duplicates off the squares they were drawn on, before the bank is drawn again.
+	 */
+	private void clearCopies()
+	{
+		copies.clear();
+		Widget itemsWidget = client.getWidget(InterfaceID.Bankmain.ITEMS);
+		ItemContainer bank = client.getItemContainer(InventoryID.BANK);
+		int bankSize = bank == null ? Integer.MAX_VALUE : bank.getItems().length;
+		for (Widget c : copyWidgets)
+		{
+			// Leave it alone if the game now uses that square for a real item
+			if (itemsWidget != null && itemsWidget.getChild(c.getIndex()) == c && c.getIndex() >= bankSize)
+			{
+				c.setHidden(true);
+				c.setItemId(-1);
+				c.clearActions();
+				c.setOnDragCompleteListener((Object[]) null);
+			}
+		}
+		copyWidgets.clear();
+	}
+
+	private boolean isCopy(Widget w)
+	{
+		return w != null && w.getId() == InterfaceID.Bankmain.ITEMS && copies.containsKey(w.getIndex());
+	}
+
+	/**
+	 * Hide the bank fillers in what's shown. They're all the same item, so they can't each have a square in a layout,
+	 * and they're not needed: freeform layouts have real gaps.
+	 */
+	private void hideFillers(int view, ItemContainer bank, Widget itemsWidget)
+	{
+		int from = view == COMBINED ? 0 : tabStart[view];
+		int to = view == COMBINED ? tabStart[ALL_ITEMS] + tabSlots[ALL_ITEMS] : tabStart[view] + tabSlots[view];
+		for (int slot = from; slot < to; ++slot)
+		{
+			Item item = bank.getItem(slot);
+			Widget w = itemsWidget.getChild(slot);
+			if (item != null && item.getId() == ItemID.BANK_FILLER && w != null)
+			{
+				w.setHidden(true);
+			}
+		}
+	}
+
+	/**
+	 * @return the tab's item widgets by canonical item id, or null if any can't safely be moved
+	 */
+	@Nullable
+	private Map<Integer, Widget> tabWidgets(int tab, ItemContainer bank, Widget itemsWidget)
+	{
 		// The tab's items are its own bank slots, one widget per slot
 		int start = tabStart[tab];
-		int count = client.getVarbitValue(TAB_VARBITS[tab - 1]);
+		int count = tabSlots[tab];
 		Map<Integer, Widget> widgets = new HashMap<>();
 		for (int slot = start; slot < start + count; ++slot)
 		{
 			Widget w = itemsWidget.getChild(slot);
 			Item item = bank.getItem(slot);
-			if (w == null || item == null)
+			if (tab == ALL_ITEMS && (item == null || item.getId() < 0))
 			{
-				return;
+				// Empty slots after the last item
+				continue;
+			}
+			if (item != null && item.getId() == ItemID.BANK_FILLER && !config.showBankFillers())
+			{
+				// Fillers only hold gaps open in the game's own order; freeform has real gaps, so they're hidden
+				continue;
+			}
+			if (w == null || item == null || slot >= slotIds.length)
+			{
+				return null;
 			}
 			if (w.isHidden())
 			{
 				// Some of the tab is hidden, e.g. by a bank search: leave the game's own view alone
-				return;
+				return null;
 			}
 			if (w.getItemId() != item.getId())
 			{
 				// Never move an item unless we're certain which bank slot it is
 				log.debug("Slot {} shows item {} but holds {}; not applying the freeform layout", slot, w.getItemId(), item.getId());
-				return;
+				return null;
 			}
-			widgets.put(itemManager.canonicalize(item.getId()), w);
-			// Decide what happens to a drop at the moment the mouse is released, before the game acts on it
-			w.setOnDragCompleteListener((JavaScriptCallback) this::onItemDragComplete);
+			widgets.put(slotIds[slot], w);
 		}
+		return widgets;
+	}
+
+	/**
+	 * Bring a tab's saved layout up to date with what's in the tab: new items go in the first free square (or, if
+	 * they were just dropped there in the combined view, on the square they were dropped on).
+	 */
+	private int[] syncLayout(int tab)
+	{
+		migrateUnsortedRows(tab);
 
 		int[] saved = layoutStore.getLayout(tab);
-		int unsortedRows = layoutStore.getUnsortedRows(tab);
-		int[] layout;
 		if (saved == null)
 		{
-			layout = LayoutSync.initial(tabCanonical[tab]);
-			unsortedRows = 0;
+			int[] layout = LayoutSync.initial(tabCanonical[tab]);
 			layoutStore.setLayout(tab, layout);
-			layoutStore.setUnsortedRows(tab, 0);
-		}
-		else
-		{
-			LayoutSync.Result result = LayoutSync.sync(saved, unsortedRows, tabCanonical[tab], this::matchKey);
-			layout = result.getLayout();
-			if (result.isChanged())
-			{
-				unsortedRows = result.getUnsortedRows();
-				layoutStore.setLayout(tab, layout);
-				layoutStore.setUnsortedRows(tab, unsortedRows);
-			}
+			return layout;
 		}
 
-		for (int pos = 0; pos < layout.length; ++pos)
+		LayoutSync.Result result = LayoutSync.sync(saved, tabCanonical[tab], this::matchKey);
+		int[] layout = result.getLayout();
+		boolean changed = result.isChanged();
+		for (int id : result.getAdded())
 		{
-			if (layout[pos] == LayoutSync.EMPTY)
+			PendingDrop drop = pendingDrops.remove(id);
+			int from = drop != null && drop.tab == tab ? indexOf(layout, id) : -1;
+			if (from >= 0)
 			{
-				continue;
+				layout = LayoutSync.move(layout, from, drop.square, drop.insert);
+				changed = true;
 			}
-			Widget w = widgets.remove(layout[pos]);
-			if (w == null)
+			else if (id >= 0)
 			{
-				continue;
+				// (Fillers aren't worth highlighting)
+				newItems.add(id);
 			}
-			w.setOriginalX(BankGrid.START_X + (pos % LayoutSync.ROW) * BankGrid.CELL_W);
-			w.setOriginalY((pos / LayoutSync.ROW) * BankGrid.CELL_H);
-			w.revalidate();
 		}
-		if (!widgets.isEmpty())
+		if (changed)
 		{
-			log.debug("Items with no square in tab {}'s layout: {}", tab, widgets.keySet());
+			layoutStore.setLayout(tab, layout);
 		}
+		return layout;
+	}
 
-		// Make the bank scroll far enough for the whole layout, plus a spare row to drag items into
-		int rows = (layout.length + LayoutSync.ROW - 1) / LayoutSync.ROW + 1;
-		int[] stack = client.getIntStack();
-		int heightArg = client.getIntStackSize() - SCROLL_HEIGHT_ARG_FROM_END;
-		stack[heightArg] = Math.max(stack[heightArg], rows * BankGrid.CELL_H);
+	private void expirePendingDrops()
+	{
+		int now = client.getTickCount();
+		pendingDrops.values().removeIf(d -> now - d.tick > PENDING_DROP_TICKS);
+	}
 
-		appliedTab = tab;
-		appliedUnsortedRows = unsortedRows;
+	private static int rowsOf(int[] layout)
+	{
+		return (layout.length + LayoutSync.ROW - 1) / LayoutSync.ROW;
+	}
+
+	/**
+	 * @return how many rows the tab's group boxes reach down to
+	 */
+	private int boxRows(int tab)
+	{
+		int rows = 0;
+		for (GroupBox box : groupBoxStore.get(tab))
+		{
+			for (GroupBox.Part part : box.getParts())
+			{
+				rows = Math.max(rows, part.getRow2() + 1);
+			}
+		}
+		return rows;
+	}
+
+	/**
+	 * Early versions put new items in "unsorted" rows at the top of a tab, and group boxes were placed relative to the
+	 * rows below them. Those rows are now ordinary rows, so move the boxes down to stay around the same items.
+	 */
+	private void migrateUnsortedRows(int tab)
+	{
+		int rows = layoutStore.getUnsortedRows(tab);
+		if (rows <= 0)
+		{
+			return;
+		}
+		for (GroupBox box : groupBoxStore.get(tab))
+		{
+			for (GroupBox.Part part : box.getParts())
+			{
+				part.setRow1(part.getRow1() + rows);
+				part.setRow2(part.getRow2() + rows);
+			}
+		}
+		groupBoxStore.save(tab);
+		layoutStore.setUnsortedRows(tab, 0);
 	}
 
 	/**
@@ -401,14 +882,34 @@ public class FreeformBankPlugin extends Plugin
 		if (draggingItem)
 		{
 			dragItemId = dragged.getItemId();
+			dragSlot = dragged.getIndex();
+			dragCopy = copies.get(dragged.getIndex());
 			net.runelite.api.Point m = client.getMouseCanvasPosition();
 			dragMouse = new Point(m.getX(), m.getY());
 
 			Widget on = client.getDraggedOnWidget();
-			if (on != null && on.getId() == InterfaceID.Bankmain.ITEMS)
+			boolean onCopy = isCopy(on);
+			boolean onItem = on != null && on.getId() == InterfaceID.Bankmain.ITEMS && !onCopy;
+			dragOnSlot = onItem ? on.getIndex() : -1;
+			if (dragCopy != null)
+			{
+				// A duplicate isn't a real bank slot, so the game must never act on a drag of one
+				client.setDraggedOnWidget(null);
+				dragToTab = -1;
+			}
+			else if (onItem && sameSection(dragged.getIndex(), on.getIndex()))
 			{
 				// Nulling the drop target each frame is how a drop is cancelled (Bank Tags does the same)
 				client.setDraggedOnWidget(null);
+			}
+			else if (!onItem)
+			{
+				if (onCopy)
+				{
+					// Nor on a drop onto one: it counts as an empty part of its tab's section
+					client.setDraggedOnWidget(null);
+				}
+				redirectToSection(dragged, dragMouse);
 			}
 			return;
 		}
@@ -420,48 +921,185 @@ public class FreeformBankPlugin extends Plugin
 
 		// The drag just ended
 		int itemId = dragItemId;
+		int slot = dragSlot;
 		Point mouse = dragMouse;
+		int onSlot = dragOnSlot;
+		int toTab = dragToTab;
+		Copy copy = dragCopy;
 		dragItemId = -1;
+		dragCopy = null;
+		dragSlot = -1;
 		dragMouse = null;
-		moveInLayout(itemId, mouse);
+		dragOnSlot = -1;
+		dragToTab = -1;
+		if (copy != null)
+		{
+			moveCopy(copy, mouse);
+		}
+		else
+		{
+			moveInLayout(itemId, slot, mouse, onSlot, toTab);
+		}
+	}
+
+	/**
+	 * A duplicate was dragged: move it within its tab's layout. (It can't go to another tab: only the real item can.)
+	 */
+	private void moveCopy(Copy copy, Point mouse)
+	{
+		Widget itemsWidget = client.getWidget(InterfaceID.Bankmain.ITEMS);
+		BankGrid grid = itemsWidget == null || mouse == null ? null : BankGrid.at(grids(itemsWidget), mouse);
+		int[] layout = layoutStore.getLayout(copy.tab);
+		if (grid == null || grid.getTab() != copy.tab || layout == null || copy.pos >= layout.length)
+		{
+			return;
+		}
+		int[] cell = grid.cellAt(mouse);
+		int to = cell[0] * LayoutSync.ROW + cell[1];
+		boolean insert = client.getVarbitValue(VarbitID.BANK_INSERTMODE) == 1;
+		layoutStore.setLayout(copy.tab, LayoutSync.move(layout, copy.pos, to, insert));
+		clientThread.invokeLater(this::redrawBank);
 	}
 
 	/**
 	 * Runs when a drag of one of the tab's items ends, before the game acts on the drop. Dropping onto another item
 	 * would make the game reorder the real tab (swap or insert), so in freeform that drop is cancelled; the layout
-	 * is changed instead (see {@link #onBeforeRender}). Drops onto anything else, like another tab, go ahead.
+	 * is changed instead (see {@link #onBeforeRender}). Drops onto anything else, like another tab (or, in the
+	 * combined view, an item in another tab's section), go ahead.
 	 */
 	private void onItemDragComplete(ScriptEvent ev)
 	{
 		Widget target = ev.getTarget();
-		if (appliedTab > 0 && target != null && target.getId() == InterfaceID.Bankmain.ITEMS)
+		Widget source = ev.getSource();
+		if (isCopy(source))
+		{
+			// The game must never act on a drag of a duplicate: it isn't a real bank slot
+			client.setDraggedOnWidget(null);
+			return;
+		}
+		boolean onCopy = isCopy(target);
+		boolean onItem = target != null && target.getId() == InterfaceID.Bankmain.ITEMS && !onCopy;
+		if (appliedTab > 0 && onItem && (source == null || sameSection(source.getIndex(), target.getIndex())))
 		{
 			client.setDraggedOnWidget(null);
 		}
+		else if (source != null && !onItem)
+		{
+			if (onCopy)
+			{
+				client.setDraggedOnWidget(null);
+			}
+			net.runelite.api.Point m = client.getMouseCanvasPosition();
+			redirectToSection(source, new Point(m.getX(), m.getY()));
+		}
 	}
 
-	private void moveInLayout(int itemId, Point mouse)
+	/**
+	 * In the combined view, the space in a tab's section stands for that tab: an item dropped on an empty part of
+	 * another tab's section is dropped on that tab's button instead, so the game moves it to that tab just as if it
+	 * had been dropped on the button itself. (Dropping it on one of the tab's items is already the game's own move.)
+	 */
+	private void redirectToSection(Widget dragged, Point mouse)
 	{
-		int tab = activeFreeformTab();
+		dragToTab = -1;
 		Widget itemsWidget = client.getWidget(InterfaceID.Bankmain.ITEMS);
-		if (tab <= 0 || itemsWidget == null || mouse == null)
+		if (appliedTab != COMBINED || itemsWidget == null || mouse == null)
+		{
+			return;
+		}
+		BankGrid grid = BankGrid.at(grids(itemsWidget), mouse);
+		if (grid == null || grid.getTab() == tabOfSlot(dragged.getIndex()))
+		{
+			return;
+		}
+		Widget button = tabButton(grid.getTab() == ALL_ITEMS ? 0 : grid.getTab());
+		if (button != null)
+		{
+			client.setDraggedOnWidget(button);
+			dragToTab = grid.getTab();
+		}
+	}
+
+	/**
+	 * @return the game's button for a tab (0 for all items), or null if it can't be found for certain. The all-items
+	 * button is the one offering "View all items"; the others offer "View tab" and are in tab order, left to right,
+	 * one for each tab with items in it.
+	 */
+	@Nullable
+	private Widget tabButton(int tab)
+	{
+		Widget tabs = client.getWidget(InterfaceID.Bankmain.TABS);
+		if (tabs == null)
+		{
+			return null;
+		}
+		Widget all = null;
+		List<Widget> numbered = new ArrayList<>();
+		for (Widget[] children : new Widget[][]{tabs.getDynamicChildren(), tabs.getStaticChildren()})
+		{
+			for (Widget c : children == null ? new Widget[0] : children)
+			{
+				String[] actions = c == null || c.isHidden() ? null : c.getActions();
+				if (actions == null)
+				{
+					continue;
+				}
+				for (String action : actions)
+				{
+					if ("View all items".equals(action))
+					{
+						all = c;
+					}
+					else if (action != null && action.startsWith("View tab"))
+					{
+						numbered.add(c);
+					}
+				}
+			}
+		}
+		if (tab == 0)
+		{
+			return all;
+		}
+
+		int shown = 0;
+		for (int varbit : TAB_VARBITS)
+		{
+			if (client.getVarbitValue(varbit) > 0)
+			{
+				++shown;
+			}
+		}
+		if (numbered.size() != shown || tab > shown)
+		{
+			// Not what we expected to find: better not to drop anywhere
+			log.debug("Found {} tab buttons for {} tabs", numbered.size(), shown);
+			return null;
+		}
+		numbered.sort((a, b) -> Integer.compare(a.getRelativeX(), b.getRelativeX()));
+		return numbered.get(tab - 1);
+	}
+
+	private void moveInLayout(int itemId, int slot, Point mouse, int onSlot, int toTab)
+	{
+		Widget itemsWidget = client.getWidget(InterfaceID.Bankmain.ITEMS);
+		if (activeFreeformTab() <= 0 || itemsWidget == null || mouse == null)
 		{
 			return;
 		}
 
-		BankGrid grid = new BankGrid(tab, itemsWidget.getBounds(), itemsWidget.getScrollY(), 0);
-		if (!grid.inGrid(mouse))
+		BankGrid grid = BankGrid.at(grids(itemsWidget), mouse);
+		if (grid == null)
 		{
 			// Dropped somewhere else (another tab, the inventory, ...): the game handles it
 			return;
 		}
 
-		int[] layout = layoutStore.getLayout(tab);
-		if (layout == null)
-		{
-			return;
-		}
-		int from = indexOf(layout, itemManager.canonicalize(itemId));
+		// The dragged item as it's known in layouts (fillers each have their own number)
+		int id = slot >= 0 && slot < slotIds.length ? slotIds[slot] : itemManager.canonicalize(itemId);
+		int fromTab = tabShowing(id);
+		int[] layout = layoutStore.getLayout(fromTab);
+		int from = layout == null ? -1 : indexOf(layout, id);
 		if (from < 0)
 		{
 			return;
@@ -470,14 +1108,85 @@ public class FreeformBankPlugin extends Plugin
 		int[] cell = grid.cellAt(mouse);
 		int to = cell[0] * LayoutSync.ROW + cell[1];
 		boolean insert = client.getVarbitValue(VarbitID.BANK_INSERTMODE) == 1;
-		layoutStore.setLayout(tab, LayoutSync.move(layout, from, to, insert));
-		log.debug("Moved item {} from square {} to {} in tab {}", itemId, from, to, tab);
+
+		if (grid.getTab() != fromTab)
+		{
+			// Combined view: dropped in another tab's section. Dropping onto one of its items is the game's own move
+			// into that tab; once the game has done it, put the item on the square it was dropped on (see
+			// syncLayout). Dropping onto an empty part of the section was sent to the tab's button, which moves it too.
+			if (id < 0)
+			{
+				// A filler is renumbered in its new tab, so it just goes in the first free square there
+				return;
+			}
+			if (onSlot < 0 && toTab == grid.getTab())
+			{
+				pendingDrops.put(id, new PendingDrop(toTab, to, false, client.getTickCount()));
+				log.debug("Item {} dropped into tab {} at square {}", itemId, toTab, to);
+			}
+			else if (onSlot >= 0 && tabOfSlot(onSlot) == grid.getTab())
+			{
+				int tick = client.getTickCount();
+				pendingDrops.put(id, new PendingDrop(grid.getTab(), to, insert, tick));
+				int target = onSlot < slotIds.length ? slotIds[onSlot] : LayoutSync.EMPTY;
+				if (!insert && target >= 0)
+				{
+					// Swapping: the item it was dropped on goes the other way, onto the dragged item's square
+					pendingDrops.put(target, new PendingDrop(fromTab, from, false, tick));
+				}
+				log.debug("Item {} dropped into tab {} at square {}", itemId, grid.getTab(), to);
+			}
+			return;
+		}
+
+		layoutStore.setLayout(fromTab, LayoutSync.move(layout, from, to, insert));
+		// Moving a new item counts as having sorted it
+		newItems.remove(id);
+		log.debug("Moved item {} from square {} to {} in tab {}", itemId, from, to, fromTab);
 		clientThread.invokeLater(this::redrawBank);
+	}
+
+	/**
+	 * @return the shown tab whose layout has an item, or 0
+	 */
+	private int tabShowing(int canonicalId)
+	{
+		for (Map.Entry<Integer, int[]> e : appliedLayouts.entrySet())
+		{
+			if (indexOf(e.getValue(), canonicalId) >= 0)
+			{
+				return e.getKey();
+			}
+		}
+		return 0;
+	}
+
+	/**
+	 * @return the tab a bank slot belongs to (1-9, or {@link #ALL_ITEMS} for none)
+	 */
+	private int tabOfSlot(int slot)
+	{
+		for (int t = 1; t <= TAB_COUNT; ++t)
+		{
+			if (slot >= tabStart[t] && slot < tabStart[t] + tabSlots[t])
+			{
+				return t;
+			}
+		}
+		return ALL_ITEMS;
+	}
+
+	/**
+	 * @return whether two bank slots are in the same section of the view: always, except in the combined view
+	 */
+	private boolean sameSection(int slotA, int slotB)
+	{
+		return appliedTab != COMBINED || tabOfSlot(slotA) == tabOfSlot(slotB);
 	}
 
 	private static int indexOf(int[] layout, int itemId)
 	{
-		for (int i = 0; i < layout.length; ++i)
+		for (int i = 0; layout != null && i < layout.length; ++i)
 		{
 			if (layout[i] == itemId)
 			{
@@ -487,13 +1196,133 @@ public class FreeformBankPlugin extends Plugin
 		return -1;
 	}
 
+	/**
+	 * Add Duplicate-item to a freeform item's right-click options (just above Examine), and Remove-duplicate to an item
+	 * shown more than once.
+	 */
+	@Subscribe
+	public void onMenuEntryAdded(MenuEntryAdded event)
+	{
+		if (activeFreeformTab() <= 0 || event.getActionParam1() != InterfaceID.Bankmain.ITEMS
+			|| !"Examine".equals(event.getOption()))
+		{
+			return;
+		}
+
+		// Which tab and square was right-clicked
+		int child = event.getActionParam0();
+		Copy copy = copies.get(child);
+		int tab;
+		int pos;
+		int id;
+		if (copy != null)
+		{
+			tab = copy.tab;
+			pos = copy.pos;
+			id = appliedLayouts.get(tab) != null && pos < appliedLayouts.get(tab).length ? appliedLayouts.get(tab)[pos] : LayoutSync.EMPTY;
+		}
+		else
+		{
+			id = child >= 0 && child < slotIds.length ? slotIds[child] : LayoutSync.EMPTY;
+			tab = tabShowing(id);
+			pos = tab == 0 ? -1 : indexOf(appliedLayouts.get(tab), id);
+		}
+		if (id < 0 || pos < 0)
+		{
+			// Not in a layout, or a filler
+			return;
+		}
+
+		ItemComposition def = itemManager.getItemComposition(event.getItemId());
+		boolean placeholder = def.getPlaceholderTemplateId() != -1;
+		if (config.allowDuplicates() && !placeholder)
+		{
+			client.getMenu().createMenuEntry(-1)
+				.setOption("Duplicate-item")
+				.setTarget(event.getTarget())
+				.setType(MenuAction.RUNELITE)
+				.onClick(e -> duplicate(tab, pos, id));
+		}
+		if (count(appliedLayouts.get(tab), id) > 1)
+		{
+			client.getMenu().createMenuEntry(-1)
+				.setOption("Remove-duplicate")
+				.setTarget(event.getTarget())
+				.setType(MenuAction.RUNELITE)
+				.onClick(e -> removeDuplicate(tab, pos, id));
+		}
+	}
+
+	/**
+	 * Clicking an option on a duplicate acts on the real item: the click is passed on to the real item's bank slot,
+	 * the way Bank Tags does for its layouts.
+	 */
+	@Subscribe
+	public void onMenuOptionClicked(MenuOptionClicked event)
+	{
+		if (event.getParam1() != InterfaceID.Bankmain.ITEMS)
+		{
+			return;
+		}
+		Copy copy = copies.get(event.getParam0());
+		if (copy == null || event.getMenuAction() == MenuAction.RUNELITE)
+		{
+			return;
+		}
+		ItemContainer bank = client.getItemContainer(InventoryID.BANK);
+		Item real = bank == null ? null : bank.getItem(copy.slot);
+		if (real == null || real.getId() != copy.itemId)
+		{
+			// The bank has changed since: rather do nothing than act on the wrong item
+			event.consume();
+			return;
+		}
+		event.getMenuEntry().setParam0(copy.slot);
+	}
+
+	private void duplicate(int tab, int pos, int id)
+	{
+		int[] layout = layoutStore.getLayout(tab);
+		if (layout == null || pos >= layout.length || layout[pos] != id)
+		{
+			return;
+		}
+		layoutStore.setLayout(tab, LayoutSync.addCopy(layout, pos));
+		redrawBank();
+	}
+
+	private void removeDuplicate(int tab, int pos, int id)
+	{
+		int[] layout = layoutStore.getLayout(tab);
+		if (layout == null || pos >= layout.length || layout[pos] != id || count(layout, id) < 2)
+		{
+			return;
+		}
+		layout = layout.clone();
+		layout[pos] = LayoutSync.EMPTY;
+		layoutStore.setLayout(tab, layout);
+		redrawBank();
+	}
+
+	private static int count(int[] layout, int id)
+	{
+		int n = 0;
+		for (int i = 0; layout != null && i < layout.length; ++i)
+		{
+			if (layout[i] == id)
+			{
+				++n;
+			}
+		}
+		return n;
+	}
+
 	@Subscribe(priority = -10)
 	public void onMenuOpened(MenuOpened event)
 	{
-		int tab = activeFreeformTab();
-		if (tab > 0)
+		if (activeFreeformTab() > 0)
 		{
-			groupBoxEditor.addMenuEntries(tab);
+			groupBoxEditor.addMenuEntries();
 		}
 	}
 
@@ -502,7 +1331,7 @@ public class FreeformBankPlugin extends Plugin
 	/**
 	 * Vanilla tabs can be dragged to swap or reorder them. The bank then holds the same items, but whole tabs have
 	 * changed number. Spot that by comparing each tab with what each tab held last time, and move the saved layouts,
-	 * unsorted rows and group boxes to follow their tabs.
+	 * and group boxes to follow their tabs.
 	 */
 	private void detectTabMoves()
 	{
@@ -516,7 +1345,10 @@ public class FreeformBankPlugin extends Plugin
 		now.add(new HashSet<>());
 		for (int t = 1; t <= TAB_COUNT; ++t)
 		{
-			now.add(new HashSet<>(tabCanonical[t]));
+			Set<Integer> real = new HashSet<>(tabCanonical[t]);
+			// Every tab's fillers are numbered the same way, so they say nothing about which tab is which
+			real.removeIf(id -> id < 0);
+			now.add(real);
 		}
 		Set<Integer> allItems = new HashSet<>();
 		for (Item item : bank.getItems())
@@ -557,16 +1389,15 @@ public class FreeformBankPlugin extends Plugin
 		}
 
 		log.debug("Tabs moved: {} (emptied {})", Arrays.toString(source), emptied);
+		clearNewItems();
 
 		// Read everything first, so a swap doesn't overwrite a tab before its data has been moved
 		int[][] layouts = new int[TAB_COUNT + 1][];
-		int[] unsorted = new int[TAB_COUNT + 1];
 		List<List<GroupBox>> boxes = new ArrayList<>();
 		boxes.add(new ArrayList<>());
 		for (int t = 1; t <= TAB_COUNT; ++t)
 		{
 			layouts[t] = layoutStore.getLayout(t);
-			unsorted[t] = layoutStore.getUnsortedRows(t);
 			boxes.add(new ArrayList<>(groupBoxStore.get(t)));
 		}
 
@@ -576,13 +1407,11 @@ public class FreeformBankPlugin extends Plugin
 			if (from != 0 && from != t)
 			{
 				layoutStore.setLayout(t, layouts[from]);
-				layoutStore.setUnsortedRows(t, unsorted[from]);
 				groupBoxStore.set(t, boxes.get(from));
 			}
 			else if (emptied.contains(t))
 			{
 				layoutStore.setLayout(t, null);
-				layoutStore.setUnsortedRows(t, 0);
 				groupBoxStore.set(t, new ArrayList<>());
 			}
 		}
@@ -603,23 +1432,55 @@ public class FreeformBankPlugin extends Plugin
 		}
 
 		Item[] items = bank.getItems();
+		slotIds = new int[items.length];
 		int idx = 0;
 		for (int t = 1; t <= TAB_COUNT; ++t)
 		{
 			int count = client.getVarbitValue(TAB_VARBITS[t - 1]);
-			List<Integer> canonical = new ArrayList<>();
-			for (int i = idx; i < idx + count && i < items.length; ++i)
-			{
-				int id = items[i].getId();
-				if (id >= 0)
-				{
-					canonical.add(itemManager.canonicalize(id));
-				}
-			}
 			tabStart[t] = idx;
-			tabCanonical[t] = canonical;
+			tabSlots[t] = count;
+			tabCanonical[t] = layoutIds(items, idx, Math.min(items.length, idx + count));
 			idx += count;
 		}
+
+		// Whatever comes after the tabs isn't in any tab: the items at the top of the all-items view
+		tabStart[ALL_ITEMS] = idx;
+		tabSlots[ALL_ITEMS] = Math.max(0, items.length - idx);
+		tabCanonical[ALL_ITEMS] = layoutIds(items, Math.min(idx, items.length), items.length);
+	}
+
+	/**
+	 * Work out what one tab's slots are called in layouts (see {@link #slotIds}).
+	 *
+	 * @return the tab's items as known in layouts, in vanilla order
+	 */
+	private List<Integer> layoutIds(Item[] items, int from, int to)
+	{
+		List<Integer> ids = new ArrayList<>();
+		int fillers = 0;
+		for (int i = from; i < to; ++i)
+		{
+			int id = items[i].getId();
+			int layoutId;
+			if (id < 0)
+			{
+				layoutId = LayoutSync.EMPTY;
+			}
+			else if (id == ItemID.BANK_FILLER)
+			{
+				layoutId = config.showBankFillers() ? FIRST_FILLER_ID - fillers++ : LayoutSync.EMPTY;
+			}
+			else
+			{
+				layoutId = itemManager.canonicalize(id);
+			}
+			slotIds[i] = layoutId;
+			if (layoutId != LayoutSync.EMPTY)
+			{
+				ids.add(layoutId);
+			}
+		}
+		return ids;
 	}
 
 	/**
@@ -628,105 +1489,223 @@ public class FreeformBankPlugin extends Plugin
 	 */
 	private int matchKey(int itemId)
 	{
+		if (itemId < 0)
+		{
+			// A filler: only ever matches itself
+			return itemId;
+		}
 		return ItemVariationMapping.map(itemManager.canonicalize(itemId));
 	}
 
-	int getActiveUnsortedRows()
+	private void clearNewItems()
 	{
-		return activeFreeformTab() > 0 ? appliedUnsortedRows : 0;
+		newItems.clear();
+		newItemsTab = 0;
+	}
+
+	/**
+	 * @return the layout squares of a shown tab's items that are still marked as new
+	 */
+	List<Integer> getNewItemSquares(int tab)
+	{
+		List<Integer> squares = new ArrayList<>();
+		int[] layout = appliedLayouts.get(tab);
+		if (activeFreeformTab() <= 0 || layout == null)
+		{
+			return squares;
+		}
+		for (int pos = 0; pos < layout.length; ++pos)
+		{
+			if (newItems.contains(layout[pos]))
+			{
+				squares.add(pos);
+			}
+		}
+		return squares;
+	}
+
+	/**
+	 * @return a grid for each tab shown in freeform, top to bottom (empty if none)
+	 */
+	List<BankGrid> grids(Widget items)
+	{
+		List<BankGrid> grids = new ArrayList<>();
+		if (activeFreeformTab() <= 0)
+		{
+			return grids;
+		}
+		Rectangle bounds = items.getBounds();
+		for (Section section : appliedSections)
+		{
+			grids.add(new BankGrid(section, bounds, items.getScrollY()));
+		}
+		return grids;
+	}
+
+	static String tabName(int tab)
+	{
+		return tab == ALL_ITEMS || tab == COMBINED ? "All items" : "Tab " + tab;
 	}
 
 	// ---- The on/off button ----
 
+	/**
+	 * Show the Freeform button just left of the bank's close (X) button: a small square stone button drawn by the plugin
+	 * with a grid icon, pressed in while freeform is on. Left-click toggles freeform; right-click offers Reset tab layout.
+	 */
 	private void updateToggleButton()
 	{
-		Widget parent = client.getWidget(InterfaceID.Bankmain.UNIVERSE);
-		if (parent == null)
+		// The button lives on the bank's top layer, which is drawn after everything else in the bank (including the
+		// title, which other plugins such as Bank Value add text to), so nothing covers it
+		Widget top = client.getWidget(InterfaceID.Bankmain.UNIVERSE);
+		Widget frame = client.getWidget(InterfaceID.Bankmain.FRAME);
+		if (top == null || frame == null)
 		{
 			return;
 		}
 
-		if (toggleButton == null || parent.getChild(toggleButton.getIndex()) != toggleButton)
+		if (buttonBackground == null || top.getChild(buttonBackground.getIndex()) != buttonBackground)
 		{
-			toggleButton = parent.createChild(-1, WidgetType.TEXT);
-			toggleButton.setFontId(FontID.PLAIN_11);
-			toggleButton.setTextShadowed(true);
-			toggleButton.setXPositionMode(WidgetPositionMode.ABSOLUTE_LEFT);
-			toggleButton.setYPositionMode(WidgetPositionMode.ABSOLUTE_TOP);
-			toggleButton.setOriginalX(30);
-			toggleButton.setOriginalY(10);
-			toggleButton.setOriginalWidth(90);
-			toggleButton.setOriginalHeight(14);
-			toggleButton.setXTextAlignment(WidgetTextAlignment.LEFT);
-			toggleButton.setHasListener(true);
-			toggleButton.setOnOpListener((JavaScriptCallback) e ->
+			buttonBackground = top.createChild(-1, WidgetType.GRAPHIC);
+			buttonBackground.setHasListener(true);
+			buttonBackground.setName("<col=ff9040>Freeform view</col>");
+			buttonBackground.setAction(0, "Toggle");
+			buttonBackground.setAction(1, "Reset tab layout");
+			buttonBackground.setOnOpListener((JavaScriptCallback) e ->
 			{
-				switch (e.getOp())
+				if (e.getOp() == 2)
 				{
-					case 2:
-						confirmResetLayout();
-						break;
-					case 3:
-						toggleBoxEditing();
-						break;
-					default:
-						toggle();
-						break;
+					confirmResetLayout();
+				}
+				else
+				{
+					toggle();
 				}
 			});
 		}
+		// A square stone button as tall as the close button (so they line up), just to its left
+		Widget close = findCloseButton(frame);
+		int h = close != null && close.getHeight() > 0 ? close.getHeight() : DEFAULT_BUTTON_HEIGHT;
+		int w = h;
+		int x;
+		int y;
+		net.runelite.api.Point topAt = top.getCanvasLocation();
+		if (close != null && topAt != null && close.getCanvasLocation() != null)
+		{
+			// Same place as before, beside the close button, worked out on screen since it's now on another layer
+			x = close.getCanvasLocation().getX() - topAt.getX() - w - BUTTON_GAP;
+			y = close.getCanvasLocation().getY() - topAt.getY();
+		}
+		else
+		{
+			x = top.getWidth() - w - CLOSE_BUTTON_FALLBACK_WIDTH;
+			y = BUTTON_GAP;
+		}
 
-		toggleButton.setAction(0, "Toggle freeform view");
-		toggleButton.setAction(1, "Reset tab layout");
-		toggleButton.setAction(2, groupBoxEditor.isEditing() ? "Stop editing group boxes" : "Edit group boxes");
-
-		boolean on = config.enabled();
-		toggleButton.setName("Freeform view");
-		toggleButton.setText(on ? "Freeform: ON" : "Freeform: OFF");
-		toggleButton.setTextColor(on ? 0x00ff00 : 0xff981f);
-		toggleButton.setHidden(false);
-		toggleButton.revalidate();
+		boolean pressed = config.enabled();
+		buildButtonArt(w, h);
+		buttonBackground.setSpriteId(pressed ? BUTTON_ACTIVE_SPRITE : BUTTON_NORMAL_SPRITE);
+		place(buttonBackground, x, y, w, h);
 	}
 
-	private void toggleBoxEditing()
+	/**
+	 * Draw the button's art (see {@link ButtonArt}) at the size it's shown, so it's never stretched: a normal version
+	 * and a pressed-in "on" version, added to the game as custom sprites. Redrawn only if the size changes.
+	 */
+	private void buildButtonArt(int w, int h)
 	{
-		if (activeFreeformTab() <= 0)
+		int size = w * 1000 + h;
+		if (buttonArtSize == size)
 		{
-			client.addChatMessage(ChatMessageType.GAMEMESSAGE, "", "Open a tab in the freeform view to edit its group boxes.", null);
 			return;
 		}
-		groupBoxEditor.setEditing(!groupBoxEditor.isEditing());
-		updateToggleButton();
+		BufferedImage[] art = ButtonArt.build(w, h);
+		client.getSpriteOverrides().put(BUTTON_NORMAL_SPRITE, ImageUtil.getImageSpritePixels(art[0], client));
+		client.getSpriteOverrides().put(BUTTON_ACTIVE_SPRITE, ImageUtil.getImageSpritePixels(art[1], client));
+		buttonArtSize = size;
 	}
+
+
+	private static void place(Widget w, int x, int y, int width, int height)
+	{
+		w.setXPositionMode(WidgetPositionMode.ABSOLUTE_LEFT);
+		w.setYPositionMode(WidgetPositionMode.ABSOLUTE_TOP);
+		w.setOriginalX(x);
+		w.setOriginalY(y);
+		w.setOriginalWidth(width);
+		w.setOriginalHeight(height);
+		w.setHidden(false);
+		w.revalidate();
+	}
+
+	@Nullable
+	private static Widget findCloseButton(Widget frame)
+	{
+		for (Widget[] children : new Widget[][]{frame.getDynamicChildren(), frame.getStaticChildren()})
+		{
+			if (children == null)
+			{
+				continue;
+			}
+			for (Widget c : children)
+			{
+				String[] actions = c == null ? null : c.getActions();
+				if (actions != null && Arrays.asList(actions).contains("Close"))
+				{
+					return c;
+				}
+			}
+		}
+		return null;
+	}
+
 
 	/**
 	 * Throw away the open tab's freeform layout and rebuild it in vanilla order, after asking first.
 	 */
 	private void confirmResetLayout()
 	{
-		int tab = activeFreeformTab();
-		if (tab <= 0)
+		int view = activeFreeformTab();
+		if (view <= 0)
 		{
 			client.addChatMessage(ChatMessageType.GAMEMESSAGE, "", "Open a tab in the freeform view to reset its layout.", null);
 			return;
 		}
 
-		chatboxPanelManager.openTextMenuInput("Reset tab " + tab + "'s freeform layout to match the vanilla tab?")
-			.option("1. Reset", () -> clientThread.invoke(() -> resetLayout(tab)))
+		if (view == COMBINED)
+		{
+			List<Integer> shown = new ArrayList<>();
+			for (Section section : appliedSections)
+			{
+				shown.add(section.getTab());
+			}
+			chatboxPanelManager.openTextMenuInput("Reset freeform layouts to the game's order?")
+				.option("1. Just the items not in a tab", () -> clientThread.invoke(() -> resetLayouts(view, Collections.singletonList(ALL_ITEMS))))
+				.option("2. Every tab shown here", () -> clientThread.invoke(() -> resetLayouts(view, shown)))
+				.option("3. Cancel", () -> { })
+				.build();
+			return;
+		}
+
+		chatboxPanelManager.openTextMenuInput("Reset the freeform layout of " + tabName(view).toLowerCase() + " to the game's order?")
+			.option("1. Reset", () -> clientThread.invoke(() -> resetLayouts(view, Collections.singletonList(view))))
 			.option("2. Cancel", () -> { })
 			.build();
 	}
 
-	private void resetLayout(int tab)
+	private void resetLayouts(int view, List<Integer> tabs)
 	{
-		if (activeFreeformTab() != tab)
+		if (activeFreeformTab() != view)
 		{
 			return;
 		}
 
 		rebuildTabMembership();
-		layoutStore.setLayout(tab, LayoutSync.initial(tabCanonical[tab]));
-		layoutStore.setUnsortedRows(tab, 0);
+		for (int tab : tabs)
+		{
+			layoutStore.setLayout(tab, LayoutSync.initial(tabCanonical[tab]));
+		}
+		clearNewItems();
 		redrawBank();
 	}
 
@@ -746,13 +1725,17 @@ public class FreeformBankPlugin extends Plugin
 
 		scheduleDiskSave();
 
-		if (event.getKey().equals("enabled"))
+		if (event.getKey().equals("showBankFillers") || event.getKey().equals("allItemsMode"))
+		{
+			clientThread.invokeLater(this::redrawBank);
+		}
+		else if (event.getKey().equals("enabled"))
 		{
 			clientThread.invokeLater(() ->
 			{
 				if (!config.enabled())
 				{
-					groupBoxEditor.setEditing(false);
+					groupBoxEditor.cancelDrag();
 				}
 				redrawBank();
 				updateToggleButton();
@@ -783,7 +1766,7 @@ public class FreeformBankPlugin extends Plugin
 	// ---- Helpers ----
 
 	/**
-	 * @return the vanilla tab currently shown in the freeform layout, or 0 if none
+	 * @return what's shown in freeform: a tab (1-9, {@link #ALL_ITEMS}), {@link #COMBINED}, or 0 if nothing
 	 */
 	int activeFreeformTab()
 	{

@@ -24,8 +24,29 @@ class GroupBox
 	private static final int ROW = LayoutSync.ROW;
 
 	private List<Part> parts = new ArrayList<>();
+	/** Not shown at the moment: box names were taken out until there's room to show them well. Kept so they aren't lost */
 	private String label = "";
 	private int color;
+	/** File name of an image to show behind the box (from the plugin's folder), or null for none */
+	private String image;
+	/** The border's look ({@link BorderStyle} name), or null to use the default from the settings */
+	private String border;
+
+	BorderStyle borderStyle(BorderStyle fallback)
+	{
+		if (border != null)
+		{
+			try
+			{
+				return BorderStyle.valueOf(border);
+			}
+			catch (IllegalArgumentException e)
+			{
+				// A style that no longer exists: use the default
+			}
+		}
+		return fallback;
+	}
 
 	@Data
 	static class Part
