@@ -400,6 +400,9 @@ public class FreeformBankPlugin extends Plugin
 			clearCopies();
 			if (config.enabled())
 			{
+				// Work out which slots are in which tab again: the bank can change between the game starting to draw
+				// it and finishing (e.g. when a placeholder is released)
+				rebuildTabMembership();
 				applyLayout();
 			}
 		}
@@ -857,9 +860,10 @@ public class FreeformBankPlugin extends Plugin
 		{
 			Widget w = itemsWidget.getChild(slot);
 			Item item = bank.getItem(slot);
-			if (tab == ALL_ITEMS && (item == null || item.getId() < 0))
+			if (item == null || item.getId() < 0)
 			{
-				// Empty slots after the last item
+				// An empty slot: after the last item in all-items, or where a placeholder was just released (the game
+				// leaves a gap in the tab until the bank is next reopened)
 				continue;
 			}
 			if (item != null && item.getId() == ItemID.BANK_FILLER && !config.showBankFillers())
@@ -869,11 +873,15 @@ public class FreeformBankPlugin extends Plugin
 			}
 			if (w == null || item == null || slot >= slotIds.length)
 			{
+				log.debug("Tab {}: slot {} has no square or item (square {}, item {}, slots known {}); not applying the freeform layout",
+					tab, slot, w != null, item != null, slotIds.length);
 				return null;
 			}
 			if (w.isHidden())
 			{
 				// Some of the tab is hidden, e.g. by a bank search: leave the game's own view alone
+				log.debug("Tab {}: slot {} (item {}) is hidden; tab is slots {}-{} of {}; not applying the freeform layout",
+					tab, slot, item.getId(), start, start + count - 1, bank.getItems().length);
 				return null;
 			}
 			if (w.getItemId() != item.getId())
