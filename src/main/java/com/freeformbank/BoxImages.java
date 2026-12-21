@@ -9,6 +9,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.function.BiConsumer;
 import javax.annotation.Nullable;
 import javax.imageio.ImageIO;
+import javax.imageio.stream.ImageInputStream;
+import javax.imageio.stream.MemoryCacheImageInputStream;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import lombok.Getter;
@@ -26,6 +28,11 @@ class BoxImages
 {
 	/** Big images are shrunk on load: Java keeps every image fully decoded in memory */
 	private static final int MAX_SIZE = 512;
+	/** Animated GIFs keep every frame in memory, so they're shrunk further, and long ones keep only some frames */
+	private static final int MAX_ANIMATION_SIZE = 256;
+	private static final int MAX_ANIMATION_FRAMES = 60;
+	/** Files bigger than this aren't read */
+	private static final int MAX_FILE_BYTES = 20 * 1024 * 1024;
 	/** Tried in turn when a file name is typed without its extension */
 	private static final String[] EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".bmp"};
 
@@ -39,6 +46,8 @@ class BoxImages
 	/** Loaded images by file name. A file that couldn't be loaded maps to {@link #MISSING} */
 	private final Map<String, BufferedImage> images = new ConcurrentHashMap<>();
 	private final Map<String, Boolean> loading = new ConcurrentHashMap<>();
+	/** Animated GIFs by file name: {@link #images} holds their first frame */
+	private final Map<String, BoxAnimation> animations = new ConcurrentHashMap<>();
 	private static final BufferedImage MISSING = new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
 
 	@Inject
@@ -56,6 +65,7 @@ class BoxImages
 	void clear()
 	{
 		images.clear();
+		animations.clear();
 		loading.clear();
 	}
 
@@ -70,6 +80,12 @@ class BoxImages
 		{
 			load(name, null);
 			return null;
+		}
+		BoxAnimation animation = animations.get(name);
+		if (animation != null)
+		{
+			// Animations play in step with the clock, so every box showing the same GIF shows the same frame
+			return animation.frameAt(System.currentTimeMillis());
 		}
 		return img == MISSING ? null : img;
 	}
@@ -94,7 +110,18 @@ class BoxImages
 			try
 			{
 				found = resolve(name);
-				BufferedImage img = read(found);
+				BoxAnimation animation = readAnimation(found);
+				BufferedImage img = animation != null ? animation.frameAt(0) : read(found);
+				if (animation != null)
+				{
+					animations.put(name, animation);
+					animations.put(found, animation);
+				}
+				else
+				{
+					animations.remove(name);
+					animations.remove(found);
+				}
 				images.put(name, img);
 				images.put(found, img);
 			}
@@ -141,6 +168,38 @@ class BoxImages
 		throw new IOException("there's no file called " + name + " in " + dir);
 	}
 
+	/**
+	 * @return the file as an animation if it's an animated GIF, otherwise null
+	 */
+	@Nullable
+	private BoxAnimation readAnimation(String name) throws IOException
+	{
+		if (!name.toLowerCase().endsWith(".gif"))
+		{
+			return null;
+		}
+		Filepath dir = directory;
+		if (dir == null)
+		{
+			throw new IOException("the plugin's folder isn't ready");
+		}
+		Filepath file = dir.joinSegment(name);
+		if (file.size() > MAX_FILE_BYTES)
+		{
+			throw new IOException(name + " is too big (over 20 MB)");
+		}
+		try (InputStream in = file.openInputStream();
+			ImageInputStream stream = new MemoryCacheImageInputStream(in))
+		{
+			BoxAnimation animation = BoxAnimation.read(stream, MAX_ANIMATION_SIZE, MAX_ANIMATION_FRAMES);
+			if (animation != null)
+			{
+				log.debug("Loaded animated box image {}: {} frames, {} ms", name, animation.frameCount(), animation.duration());
+			}
+			return animation;
+		}
+	}
+
 	private BufferedImage read(String name) throws IOException
 	{
 		Filepath dir = directory;
@@ -151,9 +210,11 @@ class BoxImages
 		Filepath file = dir.joinSegment(name);
 
 		BufferedImage img;
-		try (InputStream in = file.openInputStream())
+		try (InputStream in = file.openInputStream();
+			ImageInputStream stream = new MemoryCacheImageInputStream(in))
 		{
-			img = ImageIO.read(in);
+			// Read from memory, so no temporary files are made
+			img = ImageIO.read(stream);
 		}
 		if (img == null)
 		{

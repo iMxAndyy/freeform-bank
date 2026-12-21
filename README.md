@@ -63,6 +63,10 @@ The image is shown behind the box's items. How it fits the box and how see-throu
 settings (**Box image fit** and **Box image opacity**). Large images are scaled down to 512 pixels on their longest
 side.
 
+**Animated GIFs** play in their box. Because every frame is kept in memory, they're scaled down to 256 pixels on their
+longest side, and very long animations keep up to 60 frames spread evenly through them (still playing at the same
+overall speed). GIFs over 20 MB aren't loaded.
+
 ## Duplicate items
 
 You can show the same item on more than one square, or in more than one tab. Every copy is the same bank item:
