@@ -20,6 +20,59 @@ final class LayoutSync
 {
 	static final int ROW = 8;
 	static final int EMPTY = -1;
+	/** Item ids are below this */
+	private static final int ITEM_SPAN = 1_000_000;
+	/**
+	 * A duplicate of an item that's in another tab is kept in a layout as this minus the item's id (so it can never
+	 * clash with a real item, an empty square or a filler)
+	 */
+	private static final int LINKED = -ITEM_SPAN;
+	/**
+	 * Some items don't stack, so the bank can hold the same item in more than one slot. The first is kept in a layout
+	 * by its id, the n-th after it as this minus n * {@link #ITEM_SPAN} minus its id, so each has its own square.
+	 */
+	private static final int REPEAT = -10 * ITEM_SPAN;
+
+	/**
+	 * @return how the n-th repeat (1 for the second slot holding it) of a non-stacking item is kept in a layout
+	 */
+	static int repeat(int itemId, int n)
+	{
+		return n <= 0 ? itemId : REPEAT - n * ITEM_SPAN - itemId;
+	}
+
+	static boolean isRepeat(int id)
+	{
+		return id <= REPEAT;
+	}
+
+	/**
+	 * @return how a duplicate of an item from another tab is kept in a layout
+	 */
+	static int linked(int itemId)
+	{
+		return LINKED - itemId;
+	}
+
+	/**
+	 * @return whether a square holds a duplicate of an item from another tab
+	 */
+	static boolean isLinked(int id)
+	{
+		return id <= LINKED && id > REPEAT;
+	}
+
+	/**
+	 * @return the item a square stands for: itself, or the item a duplicate from another tab or a repeat is of
+	 */
+	static int itemOf(int id)
+	{
+		if (isRepeat(id))
+		{
+			return (REPEAT - id) % ITEM_SPAN;
+		}
+		return isLinked(id) ? LINKED - id : id;
+	}
 
 	private LayoutSync()
 	{
@@ -69,8 +122,9 @@ final class LayoutSync
 		List<Integer> unmatchedSquares = new ArrayList<>();
 		for (int i = 0; i < l.length; ++i)
 		{
-			if (l[i] == EMPTY)
+			if (l[i] == EMPTY || isLinked(l[i]))
 			{
+				// Duplicates of other tabs' items are looked after by the plugin, which knows the whole bank
 				continue;
 			}
 			if (inTab.contains(l[i]))
@@ -159,6 +213,24 @@ final class LayoutSync
 		}
 		int[] l = at < layout.length ? layout.clone() : pad(layout, at + 1);
 		l[at] = layout[pos];
+		return l;
+	}
+
+	/**
+	 * Put an item on a square if it's free, otherwise on the next free square after it (or on the end).
+	 *
+	 * @param at the square wanted, or -1 for the first free square
+	 * @return the new layout
+	 */
+	static int[] place(int[] layout, int at, int id)
+	{
+		int pos = Math.max(0, at);
+		while (pos < layout.length && layout[pos] != EMPTY)
+		{
+			++pos;
+		}
+		int[] l = pos < layout.length ? layout.clone() : pad(layout, pos + 1);
+		l[pos] = id;
 		return l;
 	}
 

@@ -173,4 +173,46 @@ public class LayoutSyncTest
 		assertArrayEquals(new int[]{1, 2, 1, 3}, LayoutSync.addCopy(new int[]{1, 2, E, 3}, 0));
 		assertArrayEquals(new int[]{1, 2, 2}, LayoutSync.addCopy(new int[]{1, 2}, 1));
 	}
+
+	@Test
+	public void copiesOfOtherTabsItemsAreLeftAlone()
+	{
+		int other = LayoutSync.linked(5);
+		int[] layout = {1, other, E, 2};
+		LayoutSync.Result r = LayoutSync.sync(layout, Arrays.asList(1, 2, 3), id -> id);
+		// The new item takes the empty square, not the copy's
+		assertArrayEquals(new int[]{1, other, 3, 2}, r.getLayout());
+		assertEquals(5, LayoutSync.itemOf(other));
+		assertTrue(LayoutSync.isLinked(other));
+		assertFalse(LayoutSync.isLinked(5));
+	}
+
+	@Test
+	public void placeUsesTheSquareOrTheNextFreeOne()
+	{
+		assertArrayEquals(new int[]{1, 9, 2}, LayoutSync.place(new int[]{1, E, 2}, 1, 9));
+		assertArrayEquals(new int[]{1, E, 2, 9}, LayoutSync.place(new int[]{1, E, 2}, 2, 9));
+		assertArrayEquals(new int[]{1, E, 2, E, E, 9}, LayoutSync.place(new int[]{1, E, 2}, 5, 9));
+		assertArrayEquals(new int[]{1, 9, 2}, LayoutSync.place(new int[]{1, E, 2}, -1, 9));
+	}
+
+	@Test
+	public void repeatsOfANonStackingItemAreDistinct()
+	{
+		int second = LayoutSync.repeat(4151, 1);
+		int third = LayoutSync.repeat(4151, 2);
+		assertEquals(4151, LayoutSync.repeat(4151, 0));
+		assertTrue(second != third && second != 4151);
+		assertEquals(4151, LayoutSync.itemOf(second));
+		assertEquals(4151, LayoutSync.itemOf(third));
+		assertTrue(LayoutSync.isRepeat(second));
+		assertFalse(LayoutSync.isLinked(second));
+		assertFalse(LayoutSync.isRepeat(LayoutSync.linked(4151)));
+
+		// Each has its own square, and moving one leaves the other alone
+		int[] layout = {4151, E, second};
+		LayoutSync.Result r = LayoutSync.sync(layout, Arrays.asList(4151, second), id -> id);
+		assertArrayEquals(layout, r.getLayout());
+		assertArrayEquals(new int[]{4151, second, E}, LayoutSync.move(layout, 2, 1, false));
+	}
 }

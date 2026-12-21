@@ -12,8 +12,9 @@ A RuneLite plugin that lets you lay out each of your vanilla bank tabs freely: i
   it, change its border style, delete it, or put an image behind it: put the image in
   `.runelite/plugin-data/freeform-bank` and type its file name. Hold Ctrl and drag a box's name to move it anywhere
   inside the box.
-- **Duplicate items**: right-click an item and choose Duplicate-item to show it on another square too. Every copy
-  is the same bank item, so withdrawing from any of them withdraws it.
+- **Duplicate items**: right-click an item and choose Duplicate-item to show it on another square too. Drag a copy
+  onto another tab's button (or into another tab's section in the combined view) to show the item in that tab as
+  well, without moving the real item. Every copy is the same bank item, so withdrawing from any of them withdraws it.
 - **Bank fillers** are hidden in freeform, since freeform layouts have real gaps; a setting shows them instead,
   each on its own square.
 - Layouts and boxes are saved per account, follow their tab if you move tabs around, and are written to disk

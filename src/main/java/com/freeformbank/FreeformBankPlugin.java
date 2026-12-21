@@ -107,6 +107,10 @@ public class FreeformBankPlugin extends Plugin
 	 * the next one less, and so on. (Negative, so they can never clash with a real item.)
 	 */
 	private static final int FIRST_FILLER_ID = -1000;
+	/** How see-through the bank draws placeholders (as Bank Tags does) */
+	private static final int PLACEHOLDER_OPACITY = 120;
+	/** Added to the right-click options of duplicates */
+	private static final String COPY_SUFFIX = " <col=9f9f9f>(copy)</col>";
 	/** How long an item dropped into another tab's section waits for the game to move it there */
 	private static final int PENDING_DROP_TICKS = 5;
 	private static final int CLOSE_BUTTON_FALLBACK_WIDTH = 32;
@@ -146,6 +150,9 @@ public class FreeformBankPlugin extends Plugin
 
 	@Inject
 	private BoxLabelOverlay boxLabelOverlay;
+
+	@Inject
+	private CopyMarkOverlay copyMarkOverlay;
 
 	@Inject
 	private BoxImages boxImages;
@@ -225,7 +232,10 @@ public class FreeformBankPlugin extends Plugin
 	 * item square (past the end of the bank), and clicking it is passed on to the real item's slot.
 	 */
 	private final Map<Integer, Copy> copies = new HashMap<>();
-	/** The squares duplicates were drawn on, to clear them before the bank is next drawn */
+	/**
+	 * The bank's spare squares (past its last item) duplicates were drawn on, to clear them before the bank is next
+	 * drawn. They have to be the bank's own squares: the game only offers an item's options on those.
+	 */
 	private final List<Widget> copyWidgets = new ArrayList<>();
 	/** The duplicate being dragged, if any */
 	private Copy dragCopy;
@@ -239,6 +249,10 @@ public class FreeformBankPlugin extends Plugin
 		/** The real item's bank slot, and what it holds */
 		final int slot;
 		final int itemId;
+		/** What it's drawn on, and where */
+		final Widget widget;
+		final int x;
+		final int y;
 	}
 
 	@AllArgsConstructor
@@ -270,6 +284,7 @@ public class FreeformBankPlugin extends Plugin
 		overlayManager.add(newItemsOverlay);
 		overlayManager.add(boxImageOverlay);
 		overlayManager.add(boxLabelOverlay);
+		overlayManager.add(copyMarkOverlay);
 		// The folder people put box background images in (.runelite/plugin-data/freeform-bank)
 		executor.execute(() ->
 		{
@@ -306,6 +321,7 @@ public class FreeformBankPlugin extends Plugin
 		overlayManager.remove(newItemsOverlay);
 		overlayManager.remove(boxImageOverlay);
 		overlayManager.remove(boxLabelOverlay);
+		overlayManager.remove(copyMarkOverlay);
 		boxImages.setDirectory(null);
 		overlayManager.remove(groupBoxOverlay);
 		mouseManager.unregisterMouseListener(groupBoxEditor);
@@ -397,6 +413,7 @@ public class FreeformBankPlugin extends Plugin
 			return;
 		}
 
+		checkCopies();
 		if (appliedTab == 0 && newItemsTab != 0)
 		{
 			// Left the freeform tab (all items, a search, freeform turned off, ...)
@@ -486,6 +503,8 @@ public class FreeformBankPlugin extends Plugin
 			}
 		}
 		List<Widget> spares = spareSquares(itemsWidget, bank.getItems().length);
+		// Duplicates of items from other tabs, drawn once every real item is in place: {tab, square, item, x, y}
+		List<int[]> linkedCopies = new ArrayList<>();
 
 		if (view != newItemsTab)
 		{
@@ -525,6 +544,11 @@ public class FreeformBankPlugin extends Plugin
 				}
 				int x = BankGrid.START_X + (pos % LayoutSync.ROW) * BankGrid.CELL_W;
 				int top = y + (pos / LayoutSync.ROW) * BankGrid.CELL_H;
+				if (LayoutSync.isLinked(layout[pos]))
+				{
+					linkedCopies.add(new int[]{tab, pos, LayoutSync.itemOf(layout[pos]), x, top});
+					continue;
+				}
 				Widget w = widgets.remove(layout[pos]);
 				if (w != null)
 				{
@@ -535,11 +559,11 @@ public class FreeformBankPlugin extends Plugin
 					continue;
 				}
 				Widget real = placed.get(layout[pos]);
-				Widget square = real == null ? null : nextSpare(itemsWidget, spares);
+				Widget square = real == null ? null : nextSpare(spares);
 				if (square != null)
 				{
 					drawCopy(square, real, x, top);
-					copies.put(square.getIndex(), new Copy(tab, pos, real.getIndex(), real.getItemId()));
+					copies.put(square.getIndex(), new Copy(tab, pos, real.getIndex(), real.getItemId(), square, x, top));
 				}
 			}
 			if (!widgets.isEmpty())
@@ -568,6 +592,11 @@ public class FreeformBankPlugin extends Plugin
 		// Items stay marked as new until they're moved, or leave the view
 		newItems.retainAll(inLayouts);
 
+		for (int[] c : linkedCopies)
+		{
+			drawLinkedCopy(itemsWidget, bank, spares, c[0], c[1], c[2], c[3], c[4]);
+		}
+
 		if (!config.showBankFillers())
 		{
 			hideFillers(view, bank, itemsWidget);
@@ -593,7 +622,7 @@ public class FreeformBankPlugin extends Plugin
 	}
 
 	/**
-	 * @return the bank's spare item squares (past the end of the bank, so not holding any item), to draw duplicates on
+	 * @return the bank's spare squares (past its last item, so not holding any item), to draw duplicates on
 	 */
 	private static List<Widget> spareSquares(Widget itemsWidget, int bankSize)
 	{
@@ -611,19 +640,83 @@ public class FreeformBankPlugin extends Plugin
 		return spares;
 	}
 
-	/**
-	 * @return a spare square to draw a duplicate on: one of the bank's own, or a new one if they've all been used
-	 */
-	private static Widget nextSpare(Widget itemsWidget, List<Widget> spares)
+	@Nullable
+	private Widget nextSpare(List<Widget> spares)
 	{
-		if (!spares.isEmpty())
+		if (spares.isEmpty())
 		{
-			return spares.remove(0);
+			log.debug("No spare bank squares left to draw a duplicate on");
+			return null;
 		}
-		Widget w = itemsWidget.createChild(-1, WidgetType.GRAPHIC);
-		w.setOriginalWidth(BANK_ITEM_WIDTH);
-		w.setOriginalHeight(BANK_ITEM_HEIGHT);
+		Widget w = spares.remove(0);
+		copyWidgets.add(w);
 		return w;
+	}
+
+	/**
+	 * Draw a duplicate of an item that's in another tab. Its look and options come from the item's own square if the
+	 * game has drawn it, otherwise from another item like it (a placeholder or not) that's shown.
+	 */
+	private void drawLinkedCopy(Widget itemsWidget, ItemContainer bank, List<Widget> spares, int tab, int pos, int itemId, int x, int y)
+	{
+		int slot = slotOf(itemId);
+		Item item = slot < 0 ? null : bank.getItem(slot);
+		if (item == null)
+		{
+			return;
+		}
+		boolean placeholder = isPlaceholder(item.getId());
+		Widget own = itemsWidget.getChild(slot);
+		Widget template = own != null && own.getItemId() == item.getId() && own.getActions() != null ? own : null;
+		for (int i = 0; template == null && i < tabStart[ALL_ITEMS] + tabSlots[ALL_ITEMS]; ++i)
+		{
+			Widget w = itemsWidget.getChild(i);
+			if (w != null && !w.isHidden() && w.getItemId() >= 0 && w.getActions() != null
+				&& w.getItemId() != ItemID.BANK_FILLER && isPlaceholder(w.getItemId()) == placeholder)
+			{
+				template = w;
+			}
+		}
+		Widget square = template == null ? null : nextSpare(spares);
+		if (square == null)
+		{
+			log.debug("Couldn't draw a duplicate of item {} in tab {}", itemId, tab);
+			return;
+		}
+		drawCopy(square, template, x, y);
+		square.setItemId(item.getId());
+		square.setItemQuantity(item.getQuantity());
+		// The game doesn't redraw squares in tabs that aren't shown, so the item's own square can still look like a
+		// placeholder after the item is put back in the bank: go by the item itself
+		square.setOpacity(placeholder ? PLACEHOLDER_OPACITY : 0);
+		square.setName("<col=ff9040>" + itemManager.getItemComposition(item.getId()).getName() + "</col>");
+		copies.put(square.getIndex(), new Copy(tab, pos, slot, item.getId(), square, x, y));
+	}
+
+	private static boolean isFiller(int layoutId)
+	{
+		return layoutId <= FIRST_FILLER_ID && layoutId > LayoutSync.linked(0);
+	}
+
+	private boolean isPlaceholder(int itemId)
+	{
+		ItemComposition def = itemManager.getItemComposition(itemId);
+		return def.getPlaceholderTemplateId() != -1;
+	}
+
+	/**
+	 * @return the bank slot holding an item (by its id in layouts), or -1
+	 */
+	private int slotOf(int layoutId)
+	{
+		for (int i = 0; i < slotIds.length; ++i)
+		{
+			if (slotIds[i] == layoutId)
+			{
+				return i;
+			}
+		}
+		return -1;
 	}
 
 	/**
@@ -663,7 +756,6 @@ public class FreeformBankPlugin extends Plugin
 		c.setOriginalY(y);
 		c.setHidden(false);
 		c.revalidate();
-		copyWidgets.add(c);
 	}
 
 	/**
@@ -687,6 +779,44 @@ public class FreeformBankPlugin extends Plugin
 			}
 		}
 		copyWidgets.clear();
+	}
+
+	/**
+	 * Make sure every duplicate is still shown where it was put, once the game has finished drawing the bank.
+	 */
+	private void checkCopies()
+	{
+		for (Copy copy : copies.values())
+		{
+			Widget w = copy.widget;
+			if (w.isSelfHidden() || w.getOriginalX() != copy.x || w.getOriginalY() != copy.y || w.getItemId() != copy.itemId
+				|| w.getOriginalWidth() != BANK_ITEM_WIDTH || w.getOriginalHeight() != BANK_ITEM_HEIGHT)
+			{
+				log.debug("Duplicate of item {} on square {} was changed while the bank was drawn (hidden {}, at {},{}, item {},"
+					+ " size {}x{}); putting it back", copy.itemId, w.getIndex(), w.isSelfHidden(), w.getOriginalX(),
+					w.getOriginalY(), w.getItemId(), w.getOriginalWidth(), w.getOriginalHeight());
+				w.setItemId(copy.itemId);
+				w.setOriginalX(copy.x);
+				w.setOriginalY(copy.y);
+				w.setOriginalWidth(BANK_ITEM_WIDTH);
+				w.setOriginalHeight(BANK_ITEM_HEIGHT);
+				w.setHidden(false);
+				w.revalidate();
+			}
+		}
+	}
+
+	/**
+	 * @return the squares duplicates are shown on
+	 */
+	List<Widget> getCopyWidgets()
+	{
+		List<Widget> widgets = new ArrayList<>();
+		for (Copy copy : copies.values())
+		{
+			widgets.add(copy.widget);
+		}
+		return widgets;
 	}
 
 	private boolean isCopy(Widget w)
@@ -771,9 +901,10 @@ public class FreeformBankPlugin extends Plugin
 			return layout;
 		}
 
+		boolean linksChanged = updateLinkedCopies(tab, saved);
 		LayoutSync.Result result = LayoutSync.sync(saved, tabCanonical[tab], this::matchKey);
 		int[] layout = result.getLayout();
-		boolean changed = result.isChanged();
+		boolean changed = result.isChanged() || linksChanged;
 		for (int id : result.getAdded())
 		{
 			PendingDrop drop = pendingDrops.remove(id);
@@ -793,6 +924,46 @@ public class FreeformBankPlugin extends Plugin
 			layoutStore.setLayout(tab, layout);
 		}
 		return layout;
+	}
+
+	/**
+	 * Keep a tab's duplicates pointing at their item wherever it is in the bank: a duplicate whose item has moved to
+	 * another tab stays, as a copy of it there; one whose item is now in this tab becomes an ordinary duplicate (or the
+	 * item itself, on that square); one whose item has left the bank is removed.
+	 *
+	 * @return whether the layout was changed (in place)
+	 */
+	private boolean updateLinkedCopies(int tab, int[] layout)
+	{
+		Set<Integer> inTab = new HashSet<>(tabCanonical[tab]);
+		Set<Integer> inBank = new HashSet<>();
+		for (int t = 1; t <= ALL_ITEMS; ++t)
+		{
+			inBank.addAll(tabCanonical[t]);
+		}
+
+		boolean changed = false;
+		Set<Integer> seen = new HashSet<>();
+		for (int i = 0; i < layout.length; ++i)
+		{
+			int id = layout[i];
+			if (LayoutSync.isLinked(id))
+			{
+				int item = LayoutSync.itemOf(id);
+				if (inTab.contains(item) || !inBank.contains(item))
+				{
+					layout[i] = inTab.contains(item) ? item : LayoutSync.EMPTY;
+					changed = true;
+				}
+			}
+			else if (id >= 0 && !inTab.contains(id) && inBank.contains(id) && !seen.add(id))
+			{
+				// The item has gone to another tab: its square here empties, but its duplicates stay, linked to it
+				layout[i] = LayoutSync.linked(id);
+				changed = true;
+			}
+		}
+		return changed;
 	}
 
 	private void expirePendingDrops()
@@ -916,17 +1087,74 @@ public class FreeformBankPlugin extends Plugin
 	private void moveCopy(Copy copy, Point mouse)
 	{
 		Widget itemsWidget = client.getWidget(InterfaceID.Bankmain.ITEMS);
-		BankGrid grid = itemsWidget == null || mouse == null ? null : BankGrid.at(grids(itemsWidget), mouse);
 		int[] layout = layoutStore.getLayout(copy.tab);
-		if (grid == null || grid.getTab() != copy.tab || layout == null || copy.pos >= layout.length)
+		if (itemsWidget == null || mouse == null || layout == null || copy.pos >= layout.length)
 		{
 			return;
 		}
-		int[] cell = grid.cellAt(mouse);
-		int to = cell[0] * LayoutSync.ROW + cell[1];
-		boolean insert = client.getVarbitValue(VarbitID.BANK_INSERTMODE) == 1;
-		layoutStore.setLayout(copy.tab, LayoutSync.move(layout, copy.pos, to, insert));
+
+		// Dropped on a square (in its own tab, or another tab's section in the combined view), or on a tab's button
+		BankGrid grid = BankGrid.at(grids(itemsWidget), mouse);
+		int tab;
+		int to;
+		if (grid != null)
+		{
+			tab = grid.getTab();
+			int[] cell = grid.cellAt(mouse);
+			to = cell[0] * LayoutSync.ROW + cell[1];
+		}
+		else
+		{
+			tab = tabUnder(mouse);
+			to = -1;
+		}
+		if (tab <= 0)
+		{
+			return;
+		}
+
+		if (tab == copy.tab)
+		{
+			if (to >= 0)
+			{
+				boolean insert = client.getVarbitValue(VarbitID.BANK_INSERTMODE) == 1;
+				layoutStore.setLayout(copy.tab, LayoutSync.move(layout, copy.pos, to, insert));
+				clientThread.invokeLater(this::redrawBank);
+			}
+			return;
+		}
+
+		// To another tab: only the duplicate moves, never the real item
+		int item = LayoutSync.itemOf(layout[copy.pos]);
+		int[] here = layout.clone();
+		here[copy.pos] = LayoutSync.EMPTY;
+		int[] there = layoutStore.getLayout(tab);
+		if (there == null)
+		{
+			there = LayoutSync.initial(tabCanonical[tab]);
+		}
+		int slot = slotOf(item);
+		int entry = slot >= 0 && tabOfSlot(slot) == tab ? item : LayoutSync.linked(item);
+		layoutStore.setLayout(copy.tab, here);
+		layoutStore.setLayout(tab, LayoutSync.place(there, to, entry));
+		log.debug("Moved a duplicate of item {} from tab {} to tab {}", item, copy.tab, tab);
 		clientThread.invokeLater(this::redrawBank);
+	}
+
+	/**
+	 * @return the tab whose button a point is over ({@link #ALL_ITEMS} for the all-items button), or 0
+	 */
+	private int tabUnder(Point p)
+	{
+		for (int t = 0; t <= TAB_COUNT; ++t)
+		{
+			Widget button = tabButton(t);
+			if (button != null && button.getBounds().contains(p))
+			{
+				return t == 0 ? ALL_ITEMS : t;
+			}
+		}
+		return 0;
 	}
 
 	/**
@@ -1084,7 +1312,8 @@ public class FreeformBankPlugin extends Plugin
 			// syncLayout). Dropping onto an empty part of the section was sent to the tab's button, which moves it too.
 			if (id < 0)
 			{
-				// A filler is renumbered in its new tab, so it just goes in the first free square there
+				// A filler, or a second slot of a non-stacking item, is renumbered in its new tab, so it just goes in the
+				// first free square there
 				return;
 			}
 			if (onSlot < 0 && toTab == grid.getTab())
@@ -1171,6 +1400,12 @@ public class FreeformBankPlugin extends Plugin
 	@Subscribe
 	public void onMenuEntryAdded(MenuEntryAdded event)
 	{
+		if (activeFreeformTab() > 0 && event.getActionParam1() == InterfaceID.Bankmain.ITEMS
+			&& copies.containsKey(event.getActionParam0()) && !event.getMenuEntry().getTarget().endsWith(COPY_SUFFIX))
+		{
+			// Say which squares are duplicates, so they aren't mistaken for the real item
+			event.getMenuEntry().setTarget(event.getMenuEntry().getTarget() + COPY_SUFFIX);
+		}
 		if (activeFreeformTab() <= 0 || event.getActionParam1() != InterfaceID.Bankmain.ITEMS
 			|| !"Examine".equals(event.getOption()))
 		{
@@ -1195,7 +1430,8 @@ public class FreeformBankPlugin extends Plugin
 			tab = tabShowing(id);
 			pos = tab == 0 ? -1 : indexOf(appliedLayouts.get(tab), id);
 		}
-		if (id < 0 || pos < 0)
+		boolean linked = LayoutSync.isLinked(id);
+		if (id == LayoutSync.EMPTY || isFiller(id) || pos < 0)
 		{
 			// Not in a layout, or a filler
 			return;
@@ -1207,15 +1443,15 @@ public class FreeformBankPlugin extends Plugin
 		{
 			client.getMenu().createMenuEntry(-1)
 				.setOption("Duplicate-item")
-				.setTarget(event.getTarget())
+				.setTarget(event.getMenuEntry().getTarget())
 				.setType(MenuAction.RUNELITE)
 				.onClick(e -> duplicate(tab, pos, id));
 		}
-		if (count(appliedLayouts.get(tab), id) > 1)
+		if (linked || count(appliedLayouts.get(tab), id) > 1)
 		{
 			client.getMenu().createMenuEntry(-1)
 				.setOption("Remove-duplicate")
-				.setTarget(event.getTarget())
+				.setTarget(event.getMenuEntry().getTarget())
 				.setType(MenuAction.RUNELITE)
 				.onClick(e -> removeDuplicate(tab, pos, id));
 		}
@@ -1262,7 +1498,7 @@ public class FreeformBankPlugin extends Plugin
 	private void removeDuplicate(int tab, int pos, int id)
 	{
 		int[] layout = layoutStore.getLayout(tab);
-		if (layout == null || pos >= layout.length || layout[pos] != id || count(layout, id) < 2)
+		if (layout == null || pos >= layout.length || layout[pos] != id || (!LayoutSync.isLinked(id) && count(layout, id) < 2))
 		{
 			return;
 		}
@@ -1426,6 +1662,8 @@ public class FreeformBankPlugin extends Plugin
 	{
 		List<Integer> ids = new ArrayList<>();
 		int fillers = 0;
+		// How many times each item has come up so far in the tab: items that don't stack can be in several slots
+		Map<Integer, Integer> seen = new HashMap<>();
 		for (int i = from; i < to; ++i)
 		{
 			int id = items[i].getId();
@@ -1440,7 +1678,10 @@ public class FreeformBankPlugin extends Plugin
 			}
 			else
 			{
-				layoutId = itemManager.canonicalize(id);
+				int canonical = itemManager.canonicalize(id);
+				int n = seen.merge(canonical, 1, Integer::sum) - 1;
+				// The first slot is known by the item's id; any more each get their own number
+				layoutId = LayoutSync.repeat(canonical, n);
 			}
 			slotIds[i] = layoutId;
 			if (layoutId != LayoutSync.EMPTY)
