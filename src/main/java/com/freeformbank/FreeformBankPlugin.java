@@ -505,7 +505,7 @@ public class FreeformBankPlugin extends Plugin
 				}
 			}
 		}
-		List<Widget> spares = spareSquares(itemsWidget, bank.getItems().length);
+		List<Widget> spares = spareSquares(itemsWidget, bank);
 		// Duplicates of items from other tabs, drawn once every real item is in place: {tab, square, item, x, y}
 		List<int[]> linkedCopies = new ArrayList<>();
 
@@ -625,22 +625,51 @@ public class FreeformBankPlugin extends Plugin
 	}
 
 	/**
-	 * @return the bank's spare squares (past its last item, so not holding any item), to draw duplicates on
+	 * @return the bank's spare item squares, to draw duplicates on: those for its empty slots (the bank often has a few
+	 * at the end, and one where a placeholder was released), then any past its last slot. They have to be the game's
+	 * own item squares, as the game only offers an item's options on those.
 	 */
-	private static List<Widget> spareSquares(Widget itemsWidget, int bankSize)
+	private static List<Widget> spareSquares(Widget itemsWidget, ItemContainer bank)
 	{
 		List<Widget> spares = new ArrayList<>();
 		Widget[] children = itemsWidget.getChildren();
-		for (int i = bankSize; children != null && i < children.length; ++i)
+		int bankSize = bank.getItems().length;
+		for (int i = 0; children != null && i < children.length; ++i)
 		{
 			Widget c = children[i];
 			if (c != null && c.getOriginalWidth() == BANK_ITEM_WIDTH && c.getOriginalHeight() == BANK_ITEM_HEIGHT
-				&& (c.isSelfHidden() || c.getItemId() < 0))
+				&& isEmptySlot(bank, i) && (c.isSelfHidden() || c.getItemId() < 0))
 			{
 				spares.add(c);
 			}
 		}
+		if (spares.isEmpty() && log.isDebugEnabled())
+		{
+			// Describe what's past the bank's last slot, to see why none of it can be used
+			int total = children == null ? 0 : children.length;
+			StringBuilder sb = new StringBuilder();
+			for (int i = Math.max(0, bankSize - 3); children != null && i < Math.min(total, bankSize + 6); ++i)
+			{
+				Widget c = children[i];
+				sb.append(i).append(c == null ? "=null " : "=" + c.getOriginalWidth() + "x" + c.getOriginalHeight()
+					+ (c.isSelfHidden() ? " hidden" : "") + " item " + c.getItemId() + " type " + c.getType() + "; ");
+			}
+			log.debug("No spare squares: bank has {} slots, the item area {} squares. Around the end: {}", bankSize, total, sb);
+		}
 		return spares;
+	}
+
+	/**
+	 * @return whether a bank slot holds nothing (or is past the bank's last slot)
+	 */
+	private static boolean isEmptySlot(ItemContainer bank, int slot)
+	{
+		if (slot >= bank.getItems().length)
+		{
+			return true;
+		}
+		Item item = bank.getItem(slot);
+		return item == null || item.getId() < 0;
 	}
 
 	@Nullable
@@ -769,11 +798,10 @@ public class FreeformBankPlugin extends Plugin
 		copies.clear();
 		Widget itemsWidget = client.getWidget(InterfaceID.Bankmain.ITEMS);
 		ItemContainer bank = client.getItemContainer(InventoryID.BANK);
-		int bankSize = bank == null ? Integer.MAX_VALUE : bank.getItems().length;
 		for (Widget c : copyWidgets)
 		{
 			// Leave it alone if the game now uses that square for a real item
-			if (itemsWidget != null && itemsWidget.getChild(c.getIndex()) == c && c.getIndex() >= bankSize)
+			if (itemsWidget != null && bank != null && itemsWidget.getChild(c.getIndex()) == c && isEmptySlot(bank, c.getIndex()))
 			{
 				c.setHidden(true);
 				c.setItemId(-1);
@@ -985,6 +1013,10 @@ public class FreeformBankPlugin extends Plugin
 
 	private static int rowsOf(int[] layout)
 	{
+		if (layout == null)
+		{
+			return 0;
+		}
 		return (layout.length + LayoutSync.ROW - 1) / LayoutSync.ROW;
 	}
 
@@ -1608,11 +1640,13 @@ public class FreeformBankPlugin extends Plugin
 
 		// Read everything first, so a swap doesn't overwrite a tab before its data has been moved
 		int[][] layouts = new int[TAB_COUNT + 1][];
+		String[] backgrounds = new String[TAB_COUNT + 1];
 		List<List<GroupBox>> boxes = new ArrayList<>();
 		boxes.add(new ArrayList<>());
 		for (int t = 1; t <= TAB_COUNT; ++t)
 		{
 			layouts[t] = layoutStore.getLayout(t);
+			backgrounds[t] = layoutStore.getBackground(t);
 			boxes.add(new ArrayList<>(groupBoxStore.get(t)));
 		}
 
@@ -1622,11 +1656,13 @@ public class FreeformBankPlugin extends Plugin
 			if (from != 0 && from != t)
 			{
 				layoutStore.setLayout(t, layouts[from]);
+				layoutStore.setBackground(t, backgrounds[from]);
 				groupBoxStore.set(t, boxes.get(from));
 			}
 			else if (emptied.contains(t))
 			{
 				layoutStore.setLayout(t, null);
+				layoutStore.setBackground(t, null);
 				groupBoxStore.set(t, new ArrayList<>());
 			}
 		}
@@ -1791,15 +1827,23 @@ public class FreeformBankPlugin extends Plugin
 			buttonBackground.setName("<col=ff9040>Freeform view</col>");
 			buttonBackground.setAction(0, "Toggle");
 			buttonBackground.setAction(1, "Reset tab layout");
+			buttonBackground.setAction(2, "Set tab background");
+			buttonBackground.setAction(3, "Remove tab background");
 			buttonBackground.setOnOpListener((JavaScriptCallback) e ->
 			{
-				if (e.getOp() == 2)
+				switch (e.getOp())
 				{
-					confirmResetLayout();
-				}
-				else
-				{
-					toggle();
+					case 2:
+						confirmResetLayout();
+						break;
+					case 3:
+						askForBackground();
+						break;
+					case 4:
+						removeBackground();
+						break;
+					default:
+						toggle();
 				}
 			});
 		}
@@ -1911,6 +1955,77 @@ public class FreeformBankPlugin extends Plugin
 			.option("1. Reset", () -> clientThread.invoke(() -> resetLayouts(view, Collections.singletonList(view))))
 			.option("2. Cancel", () -> { })
 			.build();
+	}
+
+	/**
+	 * Ask for the file name of an image in the plugin's folder to show behind the whole open tab, under its boxes.
+	 */
+	private void askForBackground()
+	{
+		int tab = backgroundTab();
+		if (tab <= 0)
+		{
+			return;
+		}
+		String current = layoutStore.getBackground(tab);
+		chatboxPanelManager.openTextInput("Image to show behind " + tabName(tab).toLowerCase() + ", from the plugin's folder<br>(e.g. melee.png):")
+			.value(current == null ? "" : current)
+			.onDone((String input) ->
+			{
+				String name = input.trim();
+				if (name.isEmpty())
+				{
+					return;
+				}
+				boxImages.load(name, (found, error) -> clientThread.invoke(() ->
+				{
+					if (error != null)
+					{
+						client.addChatMessage(ChatMessageType.GAMEMESSAGE, "", "Couldn't use that image: " + error, null);
+						return;
+					}
+					layoutStore.setBackground(tab, found);
+				}));
+			})
+			.build();
+	}
+
+	private void removeBackground()
+	{
+		int tab = backgroundTab();
+		if (tab > 0)
+		{
+			layoutStore.setBackground(tab, null);
+		}
+	}
+
+	/**
+	 * @return the tab a background is being set for, or 0 (with a message saying why) if none
+	 */
+	private int backgroundTab()
+	{
+		int view = activeFreeformTab();
+		if (view <= 0 || view == COMBINED)
+		{
+			client.addChatMessage(ChatMessageType.GAMEMESSAGE, "",
+				view == COMBINED ? "Open the tab itself to set its background." : "Open a tab in the freeform view to set its background.", null);
+			return 0;
+		}
+		return view;
+	}
+
+	/**
+	 * @return how many rows a shown tab's layout (and its boxes) take up, at least one
+	 */
+	int tabRows(int tab)
+	{
+		return Math.max(1, Math.max(rowsOf(appliedLayouts.get(tab)), boxRows(tab)));
+	}
+
+	@Nullable
+	String tabBackground(int tab)
+	{
+		return layoutStore.getBackground(tab);
 	}
 
 	private void resetLayouts(int view, List<Integer> tabs)

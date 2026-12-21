@@ -18,6 +18,7 @@ import net.runelite.client.config.ConfigManager;
 class LayoutStore
 {
 	private static final String LAYOUT_PREFIX = "layout_";
+	private static final String BACKGROUND_PREFIX = "background_";
 
 	private final ConfigManager configManager;
 	private final Map<Integer, int[]> cache = new HashMap<>();
@@ -66,6 +67,28 @@ class LayoutStore
 			sb.append(layout[i]);
 		}
 		configManager.setRSProfileConfiguration(FreeformBankConfig.GROUP, LAYOUT_PREFIX + tab, sb.toString());
+	}
+
+	/**
+	 * @return the file name of the image shown behind the whole tab, or null for none
+	 */
+	@Nullable
+	String getBackground(int tab)
+	{
+		String name = configManager.getRSProfileConfiguration(FreeformBankConfig.GROUP, BACKGROUND_PREFIX + tab);
+		return name == null || name.isEmpty() ? null : name;
+	}
+
+	void setBackground(int tab, @Nullable String name)
+	{
+		if (name == null || name.isEmpty())
+		{
+			configManager.unsetRSProfileConfiguration(FreeformBankConfig.GROUP, BACKGROUND_PREFIX + tab);
+		}
+		else
+		{
+			configManager.setRSProfileConfiguration(FreeformBankConfig.GROUP, BACKGROUND_PREFIX + tab, name);
+		}
 	}
 
 	/**

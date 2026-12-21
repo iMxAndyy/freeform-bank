@@ -28,7 +28,7 @@ yours. The bank's title shows "(freeform)" while a tab is in the freeform view.
   last item), so nothing else moves and items only join a box when you put them there. It's outlined
   until you move it, or until you leave the tab or close the bank.
 - **Start a tab again**: right-click the grid button and choose **Reset tab layout**, then confirm. The tab's layout goes
-  back to the game's order. Its boxes stay.
+  back to the game's order. Its boxes and background stay.
 - **Searching the bank** shows the game's normal search results; freeform comes back when you clear the search.
 
 ## Group boxes
@@ -66,6 +66,19 @@ side.
 **Animated GIFs** play in their box. Because every frame is kept in memory, they're scaled down to 256 pixels on their
 longest side, and very long animations keep up to 60 frames spread evenly through them (still playing at the same
 overall speed). GIFs over 20 MB aren't loaded.
+
+## Tab backgrounds
+
+You can also put an image behind a whole tab, under its boxes:
+
+1. Put the image in the same folder as box images (see above).
+2. Open the tab in freeform, right-click the grid button and choose **Set tab background**, then type the file name.
+
+The image is fitted to the tab's squares (8 across, and as many rows down as the tab uses), and scrolls with them, so
+you can design artwork around your layout: one square is 48×36 pixels, so an 11-row tab is 384×396. It uses the same
+**Box image fit** and **Box image opacity** settings as box images, and animated GIFs work too. **Remove tab
+background** on the same menu takes it away. In the combined all-items view, each tab's section shows its own
+background; open the tab itself to set or change it.
 
 ## Duplicate items
 

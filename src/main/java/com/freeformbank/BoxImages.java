@@ -200,6 +200,16 @@ class BoxImages
 		}
 	}
 
+	/**
+	 * Read a still image, from memory so no temporary files are made. (ImageIO closes the stream itself, so it mustn't
+	 * be closed again here.)
+	 */
+	@Nullable
+	static BufferedImage readStill(InputStream in) throws IOException
+	{
+		return ImageIO.read(new MemoryCacheImageInputStream(in));
+	}
+
 	private BufferedImage read(String name) throws IOException
 	{
 		Filepath dir = directory;
@@ -210,11 +220,9 @@ class BoxImages
 		Filepath file = dir.joinSegment(name);
 
 		BufferedImage img;
-		try (InputStream in = file.openInputStream();
-			ImageInputStream stream = new MemoryCacheImageInputStream(in))
+		try (InputStream in = file.openInputStream())
 		{
-			// Read from memory, so no temporary files are made
-			img = ImageIO.read(stream);
+			img = readStill(in);
 		}
 		if (img == null)
 		{

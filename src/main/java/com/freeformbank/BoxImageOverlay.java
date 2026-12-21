@@ -74,12 +74,48 @@ class BoxImageOverlay extends Overlay
 		Shape oldClip = g.getClip();
 		for (BankGrid grid : grids)
 		{
+			drawTabBackground(g, grid, area);
+		}
+		for (BankGrid grid : grids)
+		{
 			drawImages(g, grid, area);
 			drawBorders(g, grid, items, area);
 		}
 		drawDividers(g, grids, area);
 		g.setClip(oldClip);
 		return null;
+	}
+
+	/**
+	 * The image behind the whole tab, under its boxes: fitted to the tab's squares (8 across, as many rows down as the
+	 * layout uses), so it scrolls with them.
+	 */
+	private void drawTabBackground(Graphics2D g, BankGrid grid, Rectangle area)
+	{
+		String name = plugin.tabBackground(grid.getTab());
+		if (name == null)
+		{
+			return;
+		}
+		int rows = grid.getSection().getRows() > 0 ? grid.getSection().getRows() : plugin.tabRows(grid.getTab());
+		Rectangle bounds = grid.boxBounds(0, 0, rows - 1, LayoutSync.ROW - 1);
+		if (!bounds.intersects(area))
+		{
+			return;
+		}
+		BufferedImage img = images.get(name);
+		if (img == null)
+		{
+			return;
+		}
+		Composite oldComposite = g.getComposite();
+		g.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, config.boxImageOpacity() / 100f));
+		g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+		Rectangle at = config.boxImageFit().place(img.getWidth(), img.getHeight(), bounds);
+		g.setClip(area);
+		g.clip(bounds);
+		g.drawImage(img, at.x, at.y, at.width, at.height, null);
+		g.setComposite(oldComposite);
 	}
 
 	private void drawImages(Graphics2D g, BankGrid grid, Rectangle area)
