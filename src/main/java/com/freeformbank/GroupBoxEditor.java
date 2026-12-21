@@ -16,11 +16,11 @@ import lombok.Value;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
 import net.runelite.api.KeyCode;
+import net.runelite.api.Menu;
 import net.runelite.api.MenuAction;
 import net.runelite.api.MenuEntry;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.game.chatbox.ChatboxPanelManager;
-import net.runelite.client.game.chatbox.ChatboxTextMenuInput;
 import net.runelite.client.input.MouseAdapter;
 import net.runelite.client.plugins.bank.BankSearch;
 import net.runelite.client.ui.components.colorpicker.ColorPickerManager;
@@ -385,11 +385,26 @@ class GroupBoxEditor extends MouseAdapter
 						store.save(tab);
 					});
 			}
-			client.getMenu().createMenuEntry(-1)
+			// The styles are a submenu, like the game's own, so each has its own row to click
+			MenuEntry styleEntry = client.getMenu().createMenuEntry(-1)
 				.setOption("Border style")
 				.setTarget(target)
-				.setType(MenuAction.RUNELITE)
-				.onClick(e -> askForBorderStyle(tab, box));
+				.setType(MenuAction.RUNELITE);
+			Menu styles = styleEntry.createSubMenu();
+			BorderStyle current = box.borderStyle(config.defaultBorderStyle());
+			BorderStyle[] all = BorderStyle.values();
+			for (int s = all.length - 1; s >= 0; --s)
+			{
+				BorderStyle style = all[s];
+				styles.createMenuEntry(-1)
+					.setOption(style == current ? style + " <col=9f9f9f>(current)</col>" : style.toString())
+					.setType(MenuAction.RUNELITE)
+					.onClick(e ->
+					{
+						box.setBorder(style.name());
+						store.save(tab);
+					});
+			}
 			client.getMenu().createMenuEntry(-1)
 				.setOption("Set background image")
 				.setTarget(target)
@@ -410,26 +425,6 @@ class GroupBoxEditor extends MouseAdapter
 				store.save(tab);
 			}))
 			.build();
-	}
-
-	/**
-	 * Offer the border styles in the chatbox, like the game's own "choose an option" menus.
-	 */
-	private void askForBorderStyle(int tab, GroupBox box)
-	{
-		BorderStyle current = box.borderStyle(config.defaultBorderStyle());
-		ChatboxTextMenuInput menu = chatboxPanelManager.openTextMenuInput("Border style for this box (now: " + current + ")");
-		BorderStyle[] styles = BorderStyle.values();
-		for (int i = 0; i < styles.length; ++i)
-		{
-			BorderStyle style = styles[i];
-			menu.option((i + 1) + ". " + style, () -> clientThread.invoke(() ->
-			{
-				box.setBorder(style.name());
-				store.save(tab);
-			}));
-		}
-		menu.build();
 	}
 
 	/**
