@@ -24,7 +24,8 @@ yours. The bank's title shows "(freeform)" while a tab is in the freeform view.
     so the rest of your layout stays put.
 - **Move an item to another tab**: drag it onto that tab's button at the top of the bank, as usual. This really moves
   it to that tab.
-- **New items**: anything newly added to a tab goes in the first free square, so nothing else moves. It's outlined
+- **New items**: anything newly added to a tab goes in the first free square that isn't inside a box (or after the
+  last item), so nothing else moves and items only join a box when you put them there. It's outlined
   until you move it, or until you leave the tab or close the bank.
 - **Start a tab again**: right-click the grid button and choose **Reset tab layout**, then confirm. The tab's layout goes
   back to the game's order. Its boxes stay.

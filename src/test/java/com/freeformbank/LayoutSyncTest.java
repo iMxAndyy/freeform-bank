@@ -215,4 +215,14 @@ public class LayoutSyncTest
 		assertArrayEquals(layout, r.getLayout());
 		assertArrayEquals(new int[]{4151, second, E}, LayoutSync.move(layout, 2, 1, false));
 	}
+
+	@Test
+	public void newItemsSkipReservedSquares()
+	{
+		// Squares 1 and 2 are inside a box; 4 and 5 are too, past the end of the layout
+		java.util.function.IntPredicate inBox = pos -> pos == 1 || pos == 2 || pos == 4 || pos == 5;
+		LayoutSync.Result r = LayoutSync.sync(new int[]{1, E, E, E}, Arrays.asList(1, 7, 8), id -> id, inBox);
+		assertArrayEquals(new int[]{1, E, E, 7, E, E, 8}, r.getLayout());
+		assertEquals(Arrays.asList(7, 8), r.getAdded());
+	}
 }

@@ -910,7 +910,10 @@ public class FreeformBankPlugin extends Plugin
 		}
 
 		boolean linksChanged = updateLinkedCopies(tab, saved);
-		LayoutSync.Result result = LayoutSync.sync(saved, tabCanonical[tab], this::matchKey);
+		// New items never go inside a box: boxes are categories, so an item only joins one when it's put there
+		List<GroupBox> boxes = groupBoxStore.get(tab);
+		LayoutSync.Result result = LayoutSync.sync(saved, tabCanonical[tab], this::matchKey,
+			pos -> boxes.stream().anyMatch(b -> b.contains(pos / LayoutSync.ROW, pos % LayoutSync.ROW)));
 		int[] layout = result.getLayout();
 		boolean changed = result.isChanged() || linksChanged;
 		for (int id : result.getAdded())

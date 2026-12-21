@@ -8,6 +8,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.IntPredicate;
 import java.util.function.IntUnaryOperator;
 import lombok.Value;
 
@@ -111,6 +112,15 @@ final class LayoutSync
 	 */
 	static Result sync(int[] layout, List<Integer> tabItems, IntUnaryOperator variantKey)
 	{
+		return sync(layout, tabItems, variantKey, pos -> false);
+	}
+
+	/**
+	 * As {@link #sync(int[], List, IntUnaryOperator)}, but new items skip the squares {@code reserved} says no (e.g.
+	 * squares inside a group box, so new items never land in a category until they're put there).
+	 */
+	static Result sync(int[] layout, List<Integer> tabItems, IntUnaryOperator variantKey, IntPredicate reserved)
+	{
 		int[] l = layout.clone();
 		boolean changed = false;
 
@@ -163,18 +173,19 @@ final class LayoutSync
 			changed = true;
 		}
 
-		// 3. New items fill the first empty squares, then go on the end
+		// 3. New items fill the first empty squares that aren't reserved, then go on the end (past any reserved
+		// squares there too)
 		List<Integer> added = new ArrayList<>(unplaced);
 		int pos = 0;
 		for (int id : added)
 		{
-			while (pos < l.length && l[pos] != EMPTY)
+			while ((pos < l.length && l[pos] != EMPTY) || reserved.test(pos))
 			{
 				++pos;
 			}
 			if (pos >= l.length)
 			{
-				l = pad(l, l.length + 1);
+				l = pad(l, pos + 1);
 			}
 			l[pos] = id;
 			changed = true;
