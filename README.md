@@ -93,8 +93,9 @@ withdrawing from any of them withdraws the real item, and they all show its real
   into another tab's section). Only the copy moves; the real item stays where it is in your bank.
 - **Remove a copy**: right-click it and choose **Remove-duplicate**. You can also remove the real item's square this
   way if it has copies, and a copy takes its place as the one shown.
-- If the item becomes a placeholder, its copies show the placeholder too. If it leaves the bank entirely, its copies
-  go as well. If you move the real item to another tab, its copies stay where they are.
+- If the item becomes a placeholder, its copies show the placeholder too. If it changes version (e.g. its charges
+  change), its copies change with it. If it leaves the bank entirely, its copies go as well. If you move the real item
+  to another tab, its copies stay where they are.
 - To stop **Duplicate-item** appearing in menus, turn off **Duplicate items** in the settings. Copies you've already
   made stay.
 

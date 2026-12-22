@@ -188,6 +188,27 @@ public class LayoutSyncTest
 	}
 
 	@Test
+	public void copiesInOtherTabsFollowTheirItemsVersion()
+	{
+		List<int[]> layouts = Arrays.asList(new int[]{1, 101}, new int[]{2, LayoutSync.linked(101)});
+		// 101 is now 102
+		assertEquals(Collections.singletonMap(101, 102), LayoutSync.newVersions(layouts, tab(1, 102, 2), VARIANTS));
+		// Still there, or gone altogether: nothing to follow
+		assertTrue(LayoutSync.newVersions(layouts, tab(1, 101, 102, 2), VARIANTS).isEmpty());
+		assertTrue(LayoutSync.newVersions(layouts, tab(1, 2), VARIANTS).isEmpty());
+	}
+
+	@Test
+	public void copiesFollowTheVersionThatJustAppeared()
+	{
+		// 103 already had its own square, so 101 must have become 104
+		List<int[]> layouts = Arrays.asList(new int[]{103, 101}, new int[]{LayoutSync.linked(101)});
+		assertEquals(Collections.singletonMap(101, 104), LayoutSync.newVersions(layouts, tab(103, 104), VARIANTS));
+		// With no new version, any other will do
+		assertEquals(Collections.singletonMap(101, 103), LayoutSync.newVersions(layouts, tab(103), VARIANTS));
+	}
+
+	@Test
 	public void placeUsesTheSquareOrTheNextFreeOne()
 	{
 		assertArrayEquals(new int[]{1, 9, 2}, LayoutSync.place(new int[]{1, E, 2}, 1, 9));

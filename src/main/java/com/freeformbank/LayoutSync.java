@@ -2,6 +2,7 @@ package com.freeformbank;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -204,6 +205,60 @@ final class LayoutSync
 		}
 
 		return new Result(l, added, changed);
+	}
+
+	/**
+	 * Find what duplicates in other tabs should become when their item has turned into another version of itself (e.g.
+	 * a glory with a different number of charges), so they follow it like the item's own square does. A version with no
+	 * square in any layout is preferred, as that's the one that has just appeared: so run this before any
+	 * {@link #sync}.
+	 *
+	 * @param layouts    every tab's saved layout
+	 * @param bankItems  the layout ids of everything in the bank
+	 * @param variantKey maps an item id to a key shared by all versions of that item
+	 * @return the item each duplicate is now of, by the item it was of; only those that have changed
+	 */
+	static Map<Integer, Integer> newVersions(Collection<int[]> layouts, Collection<Integer> bankItems,
+		IntUnaryOperator variantKey)
+	{
+		Set<Integer> inBank = new LinkedHashSet<>(bankItems);
+		Set<Integer> gone = new LinkedHashSet<>();
+		Set<Integer> haveSquare = new HashSet<>();
+		for (int[] layout : layouts)
+		{
+			for (int id : layout)
+			{
+				if (!isLinked(id))
+				{
+					haveSquare.add(id);
+				}
+				else if (!inBank.contains(itemOf(id)))
+				{
+					gone.add(itemOf(id));
+				}
+			}
+		}
+
+		Map<Integer, Integer> versions = new HashMap<>();
+		for (int old : gone)
+		{
+			int key = variantKey.applyAsInt(old);
+			for (int id : inBank)
+			{
+				// Negative ids are fillers and repeats, which duplicates are never of
+				if (id < 0 || variantKey.applyAsInt(id) != key)
+				{
+					continue;
+				}
+				if (!haveSquare.contains(id))
+				{
+					versions.put(old, id);
+					break;
+				}
+				versions.putIfAbsent(old, id);
+			}
+		}
+		return versions;
 	}
 
 	/**

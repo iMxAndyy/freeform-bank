@@ -516,6 +516,7 @@ public class FreeformBankPlugin extends Plugin
 			newItemsTab = view;
 		}
 		expirePendingDrops();
+		followNewVersions();
 
 		List<Section> sections = new ArrayList<>();
 		Map<Integer, int[]> layouts = new HashMap<>();
@@ -963,6 +964,49 @@ public class FreeformBankPlugin extends Plugin
 			layoutStore.setLayout(tab, layout);
 		}
 		return layout;
+	}
+
+	/**
+	 * When an item turns into another version of itself (e.g. its charges change), point its duplicates in every other
+	 * tab at the new version. Done for all tabs at once, before any is brought up to date.
+	 */
+	private void followNewVersions()
+	{
+		Map<Integer, int[]> layouts = new HashMap<>();
+		List<Integer> bankItems = new ArrayList<>();
+		for (int t = 1; t <= ALL_ITEMS; ++t)
+		{
+			bankItems.addAll(tabCanonical[t]);
+			int[] layout = layoutStore.getLayout(t);
+			if (layout != null)
+			{
+				layouts.put(t, layout);
+			}
+		}
+
+		Map<Integer, Integer> versions = LayoutSync.newVersions(layouts.values(), bankItems, this::matchKey);
+		if (versions.isEmpty())
+		{
+			return;
+		}
+		log.debug("Duplicates following items that changed version: {}", versions);
+		layouts.forEach((tab, layout) ->
+		{
+			boolean changed = false;
+			for (int i = 0; i < layout.length; ++i)
+			{
+				Integer now = LayoutSync.isLinked(layout[i]) ? versions.get(LayoutSync.itemOf(layout[i])) : null;
+				if (now != null)
+				{
+					layout[i] = LayoutSync.linked(now);
+					changed = true;
+				}
+			}
+			if (changed)
+			{
+				layoutStore.setLayout(tab, layout);
+			}
+		});
 	}
 
 	/**
